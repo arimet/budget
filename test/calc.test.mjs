@@ -50,7 +50,7 @@ assert.equal(ex.find((e) => e.label === 'Remboursement CPAM').amount, -9);
 assert.equal(ex[0].ym, '2026-10');
 
 // one month, read the way the tab's running balance reads it
-const m = Calc.month(data, '2026-11', '2026-11-07');
+const m = Calc.month(data, '2026-11');
 assert.equal(m.opening, 1000);
 assert.equal(round(m.balanceToday), round(1000 - 100 + 9 - 60 - 800 - 40 - 12));
 assert.equal(round(m.endOfMonth), round(m.balanceToday - 346 + 2500 - 440));
@@ -154,6 +154,54 @@ assert.equal(Calc.catSlots(data)['Logement'], 0);
   assert.deepEqual(plain([b.budget, b.actual, b.transfers, b.transferTotal, b.total]),
     [1010, 985, [{ name: 'Livret', amount: 600 }, { name: 'Vacances', amount: 150 }], 750, 1760]);
   assert.equal(Calc.budget({ months: [] }, '2026-11').postes.length, 0, 'no plan');
+}
+
+// ---------------------------------------------------------------- several accounts
+{
+  const on = (account, r) => ({ ...r, account });
+  const acc = {
+    people: ['Foyer', 'Alex'], categories: [], budgets: [],
+    accounts: [{ name: 'Main', type: 'Foyer', person: '' }, { name: 'Joint', type: 'Foyer', person: '' }, { name: 'Own A', type: 'Perso', person: 'Alex' }],
+    months: [
+      { ym: '2027-01', tab: 'Janvier 2027', opening: 1000, openings: { Main: 1000, Joint: 0, 'Own A': 0 }, rows: [
+        on('Main', row('2027-01-31', 'Vers joint', 0, 300, 'Divers', 'Virements internes')),
+      ] },
+      { ym: '2027-02', tab: 'Février 2027', opening: 700, openings: { Main: 700, Joint: 300, 'Own A': 0 }, rows: [
+        on('Joint', row('2027-02-02', 'Du main', 300, 0, 'Divers', 'Virements internes')),
+        on('Joint', row('2027-02-03', 'Super', 0, 80, 'Alimentation', 'Courses')),
+        on('Joint', row('2027-02-04', 'Poche Alex', 0, 200, 'Argent de poche', 'Argent de poche', ['Alex'])),
+        on('Own A', row('2027-02-04', 'Poche', 200, 0, 'Argent de poche', 'Argent de poche', ['Alex'])),
+        on('Own A', row('2027-02-10', 'Resto', 0, 40, 'Alimentation', 'Restaurants', ['Alex'])),
+        on('Own A', row('2027-02-12', 'Surplus', 0, 50, 'Argent de poche', 'Argent de poche', ['Alex'])),
+        on('Joint', row('2027-02-12', 'Surplus Alex', 50, 0, 'Argent de poche', 'Argent de poche', ['Alex'])),
+        on('Main', row('2027-02-15', 'Vers nulle part', 0, 25, 'Divers', 'Virements internes')),
+        on('Main', row('', 'Loyer', 0, 500, 'Logement', 'Loyer / crédit', ['Foyer'], 'prev')),
+      ] },
+    ]
+  };
+  // household excludes personal
+  assert.deepEqual(Calc.household(acc), ['Main', 'Joint']);
+  const ex = Calc.expenses(acc).filter((e) => e.ym === '2027-02');
+  assert.deepEqual(ex.map((e) => e.label), ['Super', 'Poche Alex', 'Surplus Alex'], 'pocket money once, personal spending out');
+  // month per account
+  const m = Calc.month(acc, '2027-02');
+  assert.equal(m.opening, 1000, 'household opening');
+  assert.equal(m.spent, 80 + 200 - 50);
+  assert.equal(m.balanceToday, 1000 + 300 - 80 - 200 + 50 - 25);
+  assert.deepEqual(plain(m.accounts), [
+    { name: 'Main', type: 'Foyer', opening: 700, balanceToday: 675, endOfMonth: 175 },
+    { name: 'Joint', type: 'Foyer', opening: 300, balanceToday: 370, endOfMonth: 370 },
+    { name: 'Own A', type: 'Perso', opening: 0, balanceToday: 110, endOfMonth: 110 }]);
+  assert.equal(Calc.month(acc, '2027-02', ['Own A']).balanceToday, 110);
+  // pocket money page: received 200, back to joint 50 → 150; spent 40 → left 110
+  assert.deepEqual(plain(Calc.pocket(acc, '2027-02', 'Own A')),
+    { received: 150, spent: 40, byCat: [{ key: 'Alimentation', amount: 40 }], left: 110, balanceToday: 110 });
+  // unpaired transfer flagged; paired across month end not flagged
+  assert.deepEqual(Calc.unpaired(acc, '2027-02').map((r) => r.label), ['Vers nulle part']);
+  assert.deepEqual(Calc.unpaired(acc, '2027-01'), []);
+  // no accounts behaves as before
+  assert.deepEqual(Calc.household(data), []);
+  assert.equal(Calc.month(data, '2026-11').accounts.length, 0);
 }
 
 console.log('calc: all checks pass');

@@ -26,30 +26,79 @@ export var Calc = (function () {
   }
   function tab(data, ym) { return data.months.filter(function (m) { return m.ym === ym; })[0] || null; }
 
+  // ---------------------------------------------------------- accounts ("Comptes" tab; none = one account, as before)
+  // Household totals count the Foyer accounts only: a personal account's own spending is its owner's pocket money.
+  function household(data) {
+    return (data.accounts || []).filter(function (a) { return a.type === 'Foyer'; }).map(function (a) { return a.name; });
+  }
+  // Rows and opening of a month tab for some accounts (default: the household's; all rows when there are no accounts).
+  function scoped(data, t, names) {
+    if (!names && !(data.accounts || []).length) return { rows: t.rows, opening: t.opening };
+    names = names || household(data);
+    return { rows: t.rows.filter(function (r) { return names.indexOf(r.account) >= 0; }),
+      opening: names.reduce(function (s, n) { return s + ((t.openings || {})[n] || 0); }, 0) };
+  }
+  function r2(x) { return Math.round(x * 100) / 100; }
+
   // Real operations that count as spending (credits as negative spending), every month.
   function expenses(data) {
     var out = [];
     data.months.forEach(function (m) {
-      m.rows.filter(function (r) { return !r.forecast && !notSpending(r); }).map(asExpense(m.ym)).forEach(function (e) { out.push(e); });
+      scoped(data, m).rows.filter(function (r) { return !r.forecast && !notSpending(r); }).map(asExpense(m.ym)).forEach(function (e) { out.push(e); });
     });
     return out;
   }
 
   // ---------------------------------------------------------- one month, read like the tab's running balance
-  function month(data, ym) {
+  // `names`: only these accounts; by default the household, plus one balance per account in `accounts`.
+  function month(data, ym, names) {
     var t = tab(data, ym);
     if (!t) return null;
-    var real = t.rows.filter(function (r) { return !r.forecast; });
-    var forecasts = t.rows.filter(function (r) { return r.forecast && !r.envelope; });
-    var envelopes = t.rows.filter(function (r) { return r.envelope; });
+    var sc = scoped(data, t, names);
+    var real = sc.rows.filter(function (r) { return !r.forecast; });
+    var forecasts = sc.rows.filter(function (r) { return r.forecast && !r.envelope; });
+    var envelopes = sc.rows.filter(function (r) { return r.envelope; });
     var net = function (rows) { return rows.reduce(function (s, r) { return s + r.credit - r.debit; }, 0); };
-    var balanceToday = t.opening + net(real), endOfMonth = balanceToday + net(forecasts) + net(envelopes);
+    var balanceToday = sc.opening + net(real), endOfMonth = balanceToday + net(forecasts) + net(envelopes);
     var incomeToCome = forecasts.reduce(function (s, r) { return s + r.credit; }, 0);
+    var accounts = names ? [] : (data.accounts || []).map(function (a) {
+      var x = month(data, ym, [a.name]);
+      return { name: a.name, type: a.type, opening: r2(x.opening), balanceToday: r2(x.balanceToday), endOfMonth: r2(x.endOfMonth) };
+    });
     return {
-      ym: ym, opening: t.opening, balanceToday: balanceToday, endOfMonth: endOfMonth, endWithoutIncome: endOfMonth - incomeToCome,
+      ym: ym, opening: sc.opening, balanceToday: balanceToday, endOfMonth: endOfMonth, endWithoutIncome: endOfMonth - incomeToCome,
       spent: real.filter(function (r) { return !notSpending(r); }).reduce(function (s, r) { return s + signed(r); }, 0),
-      upcoming: -net(forecasts), forecasts: forecasts, envelopes: envelopes, expenses: real.map(asExpense(ym))
+      upcoming: -net(forecasts), forecasts: forecasts, envelopes: envelopes, expenses: real.map(asExpense(ym)), accounts: accounts
     };
+  }
+
+  // A personal account's month: pocket money received (net of what went back to the household), spent, left.
+  function pocket(data, ym, name) {
+    var t = tab(data, ym);
+    if (!t) return null;
+    var real = scoped(data, t, [name]).rows.filter(function (r) { return !r.forecast; });
+    var isPocket = function (r) { return r.cat === 'Argent de poche'; };
+    var received = real.filter(isPocket).reduce(function (s, r) { return s - signed(r); }, 0);
+    var spentRows = real.filter(function (r) { return !isPocket(r) && !notSpending(r); }).map(function (r) { return { cat: r.cat, amount: signed(r) }; });
+    var spent = sum(spentRows);
+    return { received: r2(received), spent: r2(spent), byCat: sorted(groupSum(spentRows, 'cat')), left: r2(received - spent),
+      balanceToday: r2(month(data, ym, [name]).balanceToday) };
+  }
+
+  // Internal transfers of a month with no opposite line (same amount, another account, 3 days apart at most, any month):
+  // one side is missing or misfiled. Meaningless with a single account.
+  function unpaired(data, ym) {
+    if ((data.accounts || []).length < 2) return [];
+    var all = [];
+    data.months.forEach(function (m) { m.rows.forEach(function (r) { if (!r.forecast && r.date) all.push(r); }); });
+    var days = function (a, b) { return Math.abs(Date.parse(a) - Date.parse(b)) / 864e5; };
+    var t = tab(data, ym);
+    return (t ? t.rows : []).filter(function (r) {
+      if (r.forecast || r.sub !== 'Virements internes') return false;
+      return !all.some(function (o) {
+        return o.account !== r.account && r2(o.credit - o.debit) === r2(r.debit - r.credit) && days(o.date, r.date) <= 3;
+      });
+    });
   }
 
   // Balance day by day: the running balance of real lines up to today (all of a past month), then for the current
@@ -59,7 +108,7 @@ export var Calc = (function () {
     if (!m) return null;
     var dim = daysIn(ym), cur = today.slice(0, 7), last = ym < cur ? dim : ym > cur ? 1 : +today.slice(8, 10);
     var byDay = {};
-    tab(data, ym).rows.forEach(function (r) {
+    scoped(data, tab(data, ym)).rows.forEach(function (r) {
       if (r.forecast) return;
       var d = r.date ? +r.date.slice(8, 10) : 1;
       byDay[d] = (byDay[d] || 0) + r.credit - r.debit;
@@ -254,7 +303,7 @@ export var Calc = (function () {
     var total = zeros().map(function (_, i) { return r2(groups.reduce(function (s, g) { return s + g.values[i]; }, 0)); });
     var income = zeros();
     data.months.forEach(function (m) {
-      if (m.ym in at) m.rows.forEach(function (r) { if (!r.forecast && r.cat === 'Revenus') income[at[m.ym]] += r.credit - r.debit; });
+      if (m.ym in at) scoped(data, m).rows.forEach(function (r) { if (!r.forecast && r.cat === 'Revenus') income[at[m.ym]] += r.credit - r.debit; });
     });
     return { months: months, groups: groups, total: total, totalAvg: avg(total), income: income.map(r2), incomeAvg: avg(income), fullCount: full.length };
   }
@@ -293,7 +342,7 @@ export var Calc = (function () {
       transferTotal: transferTotal, total: r2(budgetTotal + transferTotal) };
   }
 
-  return { budget: budget, where: where, daysIn: daysIn, addMonths: addMonths, periodMonths: periodMonths, expenses: expenses, month: month, balanceCurve: balanceCurve, plan: plan,
+  return { household: household, pocket: pocket, unpaired: unpaired, budget: budget, where: where, daysIn: daysIn, addMonths: addMonths, periodMonths: periodMonths, expenses: expenses, month: month, balanceCurve: balanceCurve, plan: plan,
     shares: shares, dashboard: dashboard, evolution: evolution, catSlots: catSlots, suggest: suggest, topSubs: topSubs,
     catOrder: catOrder, norm: norm };
 })();
