@@ -68,6 +68,20 @@ function sample(ym) {
 });
 // Current month: created by the app itself, then a few expenses typed so far.
 code.getData();
+// Several accounts from this month on: the main one, a joint one and one personal account each.
+book.add('Comptes', [['Nom', 'Type', 'Personne', 'Banque', 'IBAN'], ['Principal', 'Foyer', '', 'Banque A', '1111'], ['Joint', 'Foyer', '', 'Banque B', '2222'],
+  ['Perso Alex', 'Perso', 'Alex', 'Banque B', '3333'], ['Perso Camille', 'Perso', 'Camille', 'Banque B', '4444']]);
+code.convertToAccounts();
+const on = (x, label, amount, cat, sub, account, who = ['Foyer']) =>
+  code.saveExpense({ date: today.slice(0, 8) + pad(Math.min(x, now.getDate())), amount, cat, sub, label, who, account, means: '' });
+on(1, 'Virement vers joint', 600, 'Divers', 'Virements internes', 'Principal');
+on(1, 'Virement du compte principal', -600, 'Divers', 'Virements internes', 'Joint');
+on(1, 'Argent de poche Alex', 150, 'Argent de poche', 'Argent de poche', 'Joint', ['Alex']);
+on(1, 'Argent de poche', -150, 'Argent de poche', 'Argent de poche', 'Perso Alex', ['Alex']);
+on(2, 'Café du coin', 4.2, 'Alimentation', 'Restaurants', 'Perso Alex', ['Alex']);
+on(3, 'Librairie', 18.9, 'Loisirs', 'Livres & jeux', 'Perso Alex', ['Alex']);
+on(2, 'Lidl', 54.3, 'Alimentation', 'Courses', 'Joint');
+on(3, 'Virement vers épargne', 100, 'Divers', 'Virements internes', 'Principal');
 const d = now.getDate();
 [[1, 'Auchan', 82.12, 'Alimentation', 'Courses'], [2, 'Boulangerie Cilla', 6.4, 'Alimentation', 'Boulangerie & marché'],
  [3, 'EasyPark', 5.12, 'Transport', 'Péage & parking']].filter(([x]) => x <= d).forEach(([x, label, amount, cat, sub]) =>

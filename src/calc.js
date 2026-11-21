@@ -22,7 +22,7 @@ export var Calc = (function () {
   function notSpending(r) { return r.cat === 'Revenus' || r.sub === 'Virements internes'; }
   function signed(r) { return r.debit - r.credit; }
   function asExpense(ym) {
-    return function (r) { return { id: r.id, ym: ym, date: r.date, amount: signed(r), cat: r.cat, sub: r.sub, label: r.label, who: r.who, means: r.means }; };
+    return function (r) { return { id: r.id, ym: ym, date: r.date, amount: signed(r), cat: r.cat, sub: r.sub, label: r.label, who: r.who, means: r.means, account: r.account }; };
   }
   function tab(data, ym) { return data.months.filter(function (m) { return m.ym === ym; })[0] || null; }
 

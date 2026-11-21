@@ -237,7 +237,18 @@ function toast(msg, opts) {
 }
 
 // ------------------------------------------------------------ rendering
-var VIEWS = { bank: viewBank, add: viewAdd, month: viewMonth, insights: viewInsights, dash: viewDash, savings: viewSavings };
+var VIEWS = { bank: viewBank, add: viewAdd, month: viewMonth, insights: viewInsights, dash: viewDash, savings: viewSavings, pocket: viewPocket };
+
+// Bank accounts of the "Comptes" tab: the app shows them from two accounts on.
+function accounts() { return S.data.accounts || []; }
+function multi() { return accounts().length >= 2; }
+function allAccounts() { return multi() ? accounts().map(function (a) { return a.name; }) : undefined; }
+// The account last picked on this device, if it still exists; else the default one.
+function lastAccount() {
+  var names = accounts().filter(function (a) { return a.type !== 'À régler'; }).map(function (a) { return a.name; }), v = '';
+  try { v = localStorage.getItem('budget-account') || ''; } catch (e) { /* private mode */ }
+  return names.indexOf(v) >= 0 ? v : names[0] || '';
+}
 
 function render(fromData) {
   document.body.classList.toggle('adding', S.tab === 'add');
@@ -256,12 +267,12 @@ function render(fromData) {
 function rowHtml(e, withDate) {
   return '<button class="row" data-action="edit" data-id="' + esc(e.id) + '"><span class="emo">' + emojiOf(e.cat, e.sub) + '</span>' +
     '<span class="txt"><b>' + esc(e.label || e.sub || e.cat) + '</b><small>' + esc(e.sub || e.cat) + ' · ' + esc(e.who.join(', ')) +
-    (withDate ? ' · ' + shortDate(e.date) : '') + '</small></span><span class="amt' + (e.amount < 0 ? ' refund' : '') + '">' +
+    (multi() && e.account ? ' · ' + esc(e.account) : '') + (withDate ? ' · ' + shortDate(e.date) : '') + '</small></span><span class="amt' + (e.amount < 0 ? ' refund' : '') + '">' +
     (e.amount < 0 ? '+' + money(-e.amount) : money(e.amount)) + '</span></button>';
 }
 
 // ------------------------------------------------------------ add / edit
-function newForm() { return { id: null, cat: '', sub: '', suggested: false, manual: false, who: [S.data.people[0]], means: { kind: 'cb', raw: '' }, refund: false }; }
+function newForm() { return { id: null, cat: '', sub: '', suggested: false, manual: false, who: [S.data.people[0]], means: { kind: 'cb', raw: '' }, refund: false, account: lastAccount() }; }
 
 function viewAdd() {
   var e = S.edit;
@@ -278,6 +289,7 @@ function viewAdd() {
     '<datalist id="labels"></datalist></div>' +
     '<div class="field"><span class="l">Catégorie <em id="sugg"></em></span><button type="button" class="catbtn" id="catbtn" data-action="pick"></button></div>' +
     '<div class="field"><span class="l">Pour <span id="sharehint"></span></span><div class="pills" id="who"></div></div>' +
+    (multi() ? '<div class="field"><span class="l">Compte</span><div class="pills" id="acct"></div></div>' : '') +
     (fc ? '<p class="hint">Prévue en ' + esc(monthName(S.form.ym)) + ', sans date : « C\'est passé » en fera une opération du mois.</p>' :
     '<div class="two"><div class="field"><label class="l" for="date">Date</label><input type="date" id="date" class="input" value="' + (e ? e.date : today()) + '"></div>' +
     '<div class="field"><span class="l">Paiement</span><div id="means"></div></div></div>') +
@@ -293,7 +305,14 @@ function kindButtons() {
   }).join('');
 }
 
-function paintAdd() { paintCat(); paintWho(); paintMeans(); paintLists(); }
+function paintAdd() { paintCat(); paintWho(); paintAccount(); paintMeans(); paintLists(); }
+
+function paintAccount() {
+  if (!$('#acct')) return;
+  $('#acct').innerHTML = accounts().filter(function (a) { return a.type !== 'À régler'; }).map(function (a) {
+    return '<button type="button" class="pill" data-action="account" data-name="' + esc(a.name) + '" aria-pressed="' + (S.form.account === a.name) + '">' + esc(a.name) + '</button>';
+  }).join('');
+}
 
 // "CB / Chèque" column: CB (dated "CB du jj/mm"), a cheque (number optional), nothing, or the text already there.
 function meansOf(text) {
@@ -352,9 +371,9 @@ function paintLists() {
   }
 }
 
-// Every real operation of every month tab (salaries and transfers included).
+// Every real operation of every month tab and every account (salaries and transfers included).
 function realRows() {
-  return S.data.months.reduce(function (out, m) { return out.concat(Calc.month(S.data, m.ym).expenses); }, []);
+  return S.data.months.reduce(function (out, m) { return out.concat(Calc.month(S.data, m.ym, allAccounts()).expenses); }, []);
 }
 
 // Spending, newest first: by date, then by position in the sheet.
@@ -391,11 +410,11 @@ document.addEventListener('submit', function (ev) {
   if (f.forecast) return saveForecast(f, amount);
   if ($('#chequeno')) f.means.number = $('#chequeno').value.trim();
   var payload = { id: f.id || crypto.randomUUID().slice(0, 8), date: $('#date').value || today(), amount: amount, cat: f.cat, sub: f.sub, means: meansText(f, $('#date').value),
-    label: $('#label').value.trim(), who: f.who };
+    label: $('#label').value.trim(), who: f.who, account: multi() ? f.account : undefined };
   var wasEdit = !!S.edit, old = localDrop(payload.id);
   localPut({ ym: payload.date.slice(0, 7), at: old && old.ym === payload.date.slice(0, 7) ? old.at : null, row: { id: payload.id, row: 0, date: payload.date,
     means: payload.means, label: payload.label || payload.sub || payload.cat, credit: amount < 0 ? -amount : 0, debit: amount > 0 ? amount : 0,
-    cat: payload.cat, sub: payload.sub, who: payload.who, forecast: false, envelope: false } });
+    cat: payload.cat, sub: payload.sub, who: payload.who, account: f.account || '', ref: '', forecast: false, envelope: false } });
   send('saveExpense', payload);
   S.form = null; S.edit = null; S.tab = S.back;
   render();
@@ -406,12 +425,12 @@ document.addEventListener('submit', function (ev) {
 
 // A forecast shows at once at the bottom of its month; the Sheets follows (saveForecast).
 function forecastPayload(r, ym) {
-  return { id: r.id, ym: ym, amount: r.debit || -r.credit, label: r.label, cat: r.cat, sub: r.sub, who: r.who, means: r.means };
+  return { id: r.id, ym: ym, amount: r.debit || -r.credit, label: r.label, cat: r.cat, sub: r.sub, who: r.who, means: r.means, account: r.account || undefined };
 }
 function saveForecast(f, amount) {
   var id = f.id || 'prev:' + crypto.randomUUID().slice(0, 8), old = localDrop(id), wasEdit = !!S.edit;
   var row = { id: id, row: 0, date: '', means: old ? old.row.means : '', label: $('#label').value.trim() || f.sub || f.cat,
-    credit: amount < 0 ? -amount : 0, debit: amount > 0 ? amount : 0, cat: f.cat, sub: f.sub, who: f.who, forecast: true, envelope: false };
+    credit: amount < 0 ? -amount : 0, debit: amount > 0 ? amount : 0, cat: f.cat, sub: f.sub, who: f.who, account: multi() ? f.account : '', forecast: true, envelope: false };
   var m = S.data.months.filter(function (x) { return x.ym === f.ym; })[0];
   localPut({ ym: f.ym, at: old && old.ym === f.ym ? old.at : m ? m.rows.length : 0, row: row });
   send('saveForecast', forecastPayload(row, f.ym));
@@ -480,7 +499,7 @@ function viewMonth() {
     tile(past ? 'Solde en fin de mois' : 'Solde aujourd\'hui', past ? m.endOfMonth : m.balanceToday, 'report : ' + money0(m.opening), true) +
     (past ? '' : tile('Fin de mois prévue', m.endOfMonth, 'après tout ce qui est à venir')) +
     (past || !incomeToCome ? '' : tile('Sans les salaires', m.endWithoutIncome, 'si les ' + money0(incomeToCome) + ' à recevoir n\'arrivaient pas')) +
-    tile('Dépensé', m.spent, '') + '</div>';
+    tile('Dépensé', m.spent, '') + '</div>' + (multi() ? accountsHtml(m, past) : '');
 
   var curve = Calc.balanceCurve(S.data, S.ym, today());
   out += acc('curve', 'Évolution du solde', curve.projection.length ? 'fin prévue ' + money0(curve.end) : 'fin ' + money0(curve.end), balanceChart(curve));
@@ -521,6 +540,37 @@ function viewMonth() {
     }).join('') + '</ul>');
   }
   return out + bankHtml() + '<label class="btn importbtn">' + icon('upload') + 'Importer le relevé de la banque<input type="file" id="bankfile" accept=".csv,text/csv" hidden></label>' + installHtml();
+}
+
+// One line per account (Perso ones open their pocket-money page), and the internal transfers that miss their other half.
+function accountsHtml(m, past) {
+  var odd = Calc.unpaired(S.data, S.ym);
+  return '<div class="well accts">' + m.accounts.map(function (a) {
+    var info = accounts().filter(function (x) { return x.name === a.name; })[0] || {};
+    var sub = a.type === 'À régler' ? 'Nouveau compte : donne-lui un nom et un type dans l\'onglet Comptes'
+      : [a.type === 'Perso' ? info.person || 'perso' : 'foyer'].concat(past ? [] : ['fin prévue ' + money0(a.endOfMonth)]).join(' · ');
+    var inner = '<span class="emo">' + (a.type === 'Perso' ? '👛' : '🏦') + '</span><span class="txt"><b>' + esc(a.name) + '</b><small>' + esc(sub) + '</small></span>' +
+      '<span class="amt">' + money0(past ? a.endOfMonth : a.balanceToday) + '</span>';
+    return a.type === 'Perso' ? '<button class="row" data-action="pocket" data-name="' + esc(a.name) + '">' + inner + icon('next', 'chev') + '</button>'
+      : '<div class="row static">' + inner + '</div>';
+  }).join('') + '</div>' + (odd.length ? '<div class="note warn"><span>Virement interne sans contrepartie : l\'autre ligne manque ou est mal classée.</span><ul class="well">' +
+    odd.map(function (r) { return rowHtml(asRow(r), true); }).join('') + '</ul></div>' : '');
+}
+function asRow(r) { return { id: r.id, date: r.date, amount: r.debit - r.credit, cat: r.cat, sub: r.sub, label: r.label, who: r.who, account: r.account }; }
+
+// A personal account's month: pocket money received, spent by category, what is left, its operations.
+function viewPocket() {
+  var name = S.pocket, p = Calc.pocket(S.data, S.ym, name), out = topbar(name);
+  if (!p) return out + noTab();
+  out += '<div class="tiles">' + tile('Reste ce mois-ci', p.left, 'reçu ' + money0(p.received) + ' · dépensé ' + money0(p.spent), true) +
+    tile('Solde du compte', p.balanceToday, '') + '</div>';
+  if (p.byCat.length) out += acc('pocket-cats', 'Dépensé', money0(p.spent), '<ul class="bars">' + p.byCat.map(function (c) {
+    return barHtml('pocket:' + c.key, ico(c.key) + esc(c.key), c.amount, p.byCat[0].amount, { right: money0(c.amount) }, []);
+  }).join('') + '</ul>');
+  var rows = Calc.month(S.data, S.ym, [name]).expenses.slice().reverse();
+  out += acc('pocket-ops', 'Opérations', rows.length + ' ligne' + (rows.length > 1 ? 's' : ''), '<div class="well">' +
+    (rows.length ? rows.map(function (e) { return rowHtml(e, true); }).join('') : '<p class="empty">Aucune opération ce mois-ci.</p>') + '</div>');
+  return out + '<button type="button" class="btn importbtn" data-action="pocket-close">Retour au mois</button>';
 }
 
 // ------------------------------------------------------------ balance chart: real line to today, dashed projection to month end
@@ -574,7 +624,7 @@ document.addEventListener('pointerleave', function (ev) {
 }, true);
 
 // Sections of the month that fold; what is open is remembered on the device.
-var ACC_DEFAULT = { curve: true, upcoming: true, left: true, plan: false, ops: true, trash: false };
+var ACC_DEFAULT = { curve: true, upcoming: true, left: true, plan: false, ops: true, trash: false, 'pocket-cats': true, 'pocket-ops': true };
 function accState() {
   if (!S.acc) try { S.acc = JSON.parse(localStorage.getItem('budget-acc') || '{}'); } catch (e) { S.acc = {}; }
   return S.acc;
@@ -644,12 +694,12 @@ function forecastRow(r) {
   var credit = r.credit > 0;
   return '<li class="row fc" data-action="edit-fc" data-id="' + esc(r.id) + '" role="button" tabindex="0"><span class="emo">' + emojiOf(r.cat, r.sub) +
     '</span><span class="txt"><b>' + esc(r.label) + '</b><small>' +
-    esc(r.sub || r.cat) + ' · ' + money(credit ? r.credit : r.debit) + (credit ? ' à recevoir' : '') + '</small></span>' +
+    esc(r.sub || r.cat) + ' · ' + money(credit ? r.credit : r.debit) + (credit ? ' à recevoir' : '') + (multi() && r.account ? ' · ' + esc(r.account) : '') + '</small></span>' +
     '<button type="button" class="pill passbtn" data-action="passed" data-id="' + esc(r.id) + '">C\'est passé</button></li>';
 }
 
 function openPassed(id) {
-  var r = Calc.month(S.data, S.ym).forecasts.filter(function (x) { return x.id === id; })[0];
+  var r = Calc.month(S.data, S.ym, allAccounts()).forecasts.filter(function (x) { return x.id === id; })[0];
   if (!r) return;
   var date = S.ym === today().slice(0, 7) ? today() : S.ym + '-01';
   openSheet('C\'est passé', '<div class="confirm"><p><b>' + esc(r.label) + '</b> devient une opération du mois, au montant réellement passé.</p>' +
@@ -1103,20 +1153,26 @@ document.addEventListener('click', function (ev) {
       var e = realRows().filter(function (x) { return x.id === t.dataset.id; })[0];
       if (!e) return;
       S.back = S.tab; S.edit = e; S.tab = 'add';
-      S.form = { id: e.id, cat: e.cat, sub: e.sub, suggested: false, manual: true, who: e.who.slice(), means: meansOf(e.means), refund: e.amount < 0 };
+      S.form = { id: e.id, cat: e.cat, sub: e.sub, suggested: false, manual: true, who: e.who.slice(), means: meansOf(e.means), refund: e.amount < 0, account: e.account || lastAccount() };
       render(); window.scrollTo(0, 0); break;
     case 'cancel-edit': exitEdit(); break;
+    case 'account':
+      f.account = t.dataset.name;
+      try { localStorage.setItem('budget-account', f.account); } catch (err) { /* this visit only */ }
+      paintAccount(); break;
+    case 'pocket': S.pocket = t.dataset.name; S.tab = 'pocket'; render(); window.scrollTo(0, 0); break;
+    case 'pocket-close': S.tab = 'month'; render(); break;
     case 'add-fc':
       S.back = S.tab; S.edit = null; S.tab = 'add';
       S.form = Object.assign(newForm(), { forecast: true, ym: S.ym });
       render(); window.scrollTo(0, 0); break;
     case 'edit-fc':
-      var r = Calc.month(S.data, S.ym).forecasts.filter(function (x) { return x.id === t.dataset.id; })[0];
+      var r = Calc.month(S.data, S.ym, allAccounts()).forecasts.filter(function (x) { return x.id === t.dataset.id; })[0];
       if (!r) return;
       S.back = S.tab; S.tab = 'add';
-      S.edit = { id: r.id, amount: r.debit || -r.credit, label: r.label, cat: r.cat, sub: r.sub, who: r.who, date: '', forecast: true };
+      S.edit = { id: r.id, amount: r.debit || -r.credit, label: r.label, cat: r.cat, sub: r.sub, who: r.who, date: '', forecast: true, account: r.account };
       S.form = { id: r.id, cat: r.cat, sub: r.sub, suggested: false, manual: true, who: r.who.slice(), means: meansOf(r.means), refund: r.credit > 0,
-        forecast: true, ym: S.ym };
+        forecast: true, ym: S.ym, account: r.account || lastAccount() };
       render(); window.scrollTo(0, 0); break;
     case 'delete': confirmDelete(); break;
     case 'delete-yes':
