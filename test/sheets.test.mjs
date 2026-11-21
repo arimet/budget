@@ -415,4 +415,24 @@ const env = (b, name, key) => loadCode(b).readMonth(b.getSheetByName(name)).rows
   assert.throws(() => code.aspspFor('bourso'), /BoursoBank n'est pas dans la liste d'Enable Banking/);
 }
 
+// ---------------------------------------------------------------- several accounts, Task 2: reading accounts
+const withAccounts = (b) => { b.add('Comptes', [['Nom', 'Type', 'Personne', 'Banque', 'IBAN'], ['Main', 'Foyer', '', 'Bank A', 1234],
+  ['Joint', 'Foyer', '', 'Bank B', '0042'], ['Own A', 'Perso', 'Alex', 'Bank B', '9876']]); return b; };
+{
+  // accounts read from Comptes
+  const b = withAccounts(book()), data = loadCode(b).getData(true);
+  assert.deepEqual(plain(data.accounts), [{ name: 'Main', type: 'Foyer', person: '', bank: 'Bank A', iban: '1234' },
+    { name: 'Joint', type: 'Foyer', person: '', bank: 'Bank B', iban: '0042' }, { name: 'Own A', type: 'Perso', person: 'Alex', bank: 'Bank B', iban: '9876' }]);
+}
+{
+  // row account defaults: empty L = first account, M = bank reference
+  const b = withAccounts(book()), nov = b.getSheetByName('Novembre 2026');
+  nov.getRange(6, 12, 1, 2).setValues([['Joint', 'eb-1']]);
+  const rows = loadCode(b).readMonth(nov).rows;
+  assert.deepEqual(rows.slice(0, 2).map((r) => [r.account, r.ref]), [['Main', ''], ['Joint', 'eb-1']]);
+  const plainRows = loadCode(book()).readMonth(book().getSheetByName('Novembre 2026')).rows;
+  assert.equal(plainRows[0].account, '', 'without a Comptes tab, no account');
+  assert.deepEqual(plain(loadCode(book()).getData(true).accounts), []);
+}
+
 console.log('sheets: all checks pass');

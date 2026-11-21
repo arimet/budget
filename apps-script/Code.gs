@@ -7,7 +7,10 @@ var TABS = {
   'Budgets': ['Catégorie', 'Sous-catégorie', 'Libellé', 'Montant mensuel', 'Depuis'],
   'Plan': ['Type', 'Poste', 'Ligne', 'Montant', 'Catégories'],
   'Catégories': ['Catégorie', 'Sous-catégorie', 'Emoji', 'Mots-clés'],
-  'Personnes': ['Nom']
+  'Personnes': ['Nom'],
+  // Bank accounts followed in the month tabs; the first one is the default account (a row without account is its).
+  // Type: Foyer (household totals), Perso (one person's pocket money), À régler (found at the bank, not named yet).
+  'Comptes': ['Nom', 'Type', 'Personne', 'Banque', 'IBAN']
 };
 // Columns that hold a month (AAAA-MM) or a list of months: kept as plain text so Sheets does not turn them into dates.
 var TEXT_COLUMNS = { 'Charges fixes': ['Mois', 'Début', 'Fin'], 'Budgets': ['Depuis'] };
@@ -15,9 +18,10 @@ var TEXT_COLUMNS = { 'Charges fixes': ['Mois', 'Début', 'Fin'], 'Budgets': ['De
 // A month tab ("Novembre 2026"): E1 "Report", F1 opening balance, headers on row 3, operations from row 5,
 // real operations in normal font above the forecasts in bold, F = running balance down to row 100 at least.
 var MONTHS_FR = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
-var MONTH_HEAD = ['Date', 'CB / Chèque', 'Libellé', 'Crédit', 'Débit', 'Solde', '', 'Catégorie', 'Sous-catégorie', 'Pour', 'ID'];
-var COL = { date: 1, means: 2, label: 3, credit: 4, debit: 5, balance: 6, ok: 7, cat: 8, sub: 9, who: 10, id: 11 };
-var FIRST_ROW = 5, MIN_LAST_ROW = 100, WIDTH = 11;
+// L = account (empty: the default account), M = the bank's reference of the operation, written at import.
+var MONTH_HEAD = ['Date', 'CB / Chèque', 'Libellé', 'Crédit', 'Débit', 'Solde', '', 'Catégorie', 'Sous-catégorie', 'Pour', 'ID', 'Compte', 'Réf. banque'];
+var COL = { date: 1, means: 2, label: 3, credit: 4, debit: 5, balance: 6, ok: 7, cat: 8, sub: 9, who: 10, id: 11, account: 12, ref: 13 };
+var FIRST_ROW = 5, MIN_LAST_ROW = 100, WIDTH = 13;
 var TRASH = 'Corbeille', TRASH_HEAD = ['Supprimée le', 'Onglet'].concat(MONTH_HEAD);
 
 var DEFAULT_PEOPLE = ['Foyer'];
@@ -305,6 +309,7 @@ function readMonth(sh, ctx) {
       id: id, row: FIRST_ROW + i, date: ymd(v[COL.date - 1], ctx.tz), means: str(v[COL.means - 1]), label: label,
       credit: credit, debit: debit, cat: cat || 'Divers', sub: cat ? str(v[COL.sub - 1]) : 'À classer',
       who: list(v[COL.who - 1]).length ? list(v[COL.who - 1]) : [ctx.people[0]],
+      account: str(v[COL.account - 1]) || ctx.defaultAccount, ref: str(v[COL.ref - 1]),
       forecast: forecast, envelope: forecast && id.indexOf('env:') === 0 // un-bolded by hand, it is a real line
     });
   });
@@ -321,7 +326,19 @@ function readContext(ss) {
   });
   var envelopes = {};
   budgets.forEach(function (b) { envelopes[b.label] = b.cat + '|' + b.sub; });
-  return { ss: ss, tz: tz, people: people.length ? people : ['Foyer'], budgets: budgets, envelopes: envelopes };
+  var accounts = readAccounts(ss);
+  return { ss: ss, tz: tz, people: people.length ? people : ['Foyer'], budgets: budgets, envelopes: envelopes,
+    accounts: accounts, defaultAccount: accounts.length ? accounts[0].name : '' };
+}
+
+// The "Comptes" tab; none means one account, as before.
+function readAccounts(ss) {
+  if (!ss.getSheetByName('Comptes')) return [];
+  return rows(ss, 'Comptes').filter(function (r) { return str(r['Nom']); }).map(function (r) {
+    var type = str(r['Type']), iban = str(r['IBAN']).replace(/\D/g, '');
+    return { name: str(r['Nom']), type: /perso/i.test(type) ? 'Perso' : /r[ée]gler/i.test(type) ? 'À régler' : 'Foyer', person: str(r['Personne']),
+      bank: str(r['Banque']), iban: iban ? ('0000' + iban).slice(-4) : '' };
+  });
 }
 
 // `fresh` (pull to refresh) skips the cache.
@@ -345,6 +362,7 @@ function getData(fresh) {
       return { cat: str(r['Catégorie']), sub: str(r['Sous-catégorie']), emoji: str(r['Emoji']), keywords: list(r['Mots-clés']) };
     }),
     budgets: ctx.budgets,
+    accounts: ctx.accounts,
     fixed: readFixed(ss, ctx),
     trash: readTrash(ss, ctx.tz),
     savings: readSavings(ss),
