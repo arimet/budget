@@ -297,8 +297,8 @@ function contentLastRow(sh) {
 function readMonth(sh, ctx) {
   ctx = ctx || readContext(SpreadsheetApp.getActive());
   var last = contentLastRow(sh), rowsOut = [];
-  var month = { ym: tabYm(sh.getName()), tab: sh.getName(), opening: 0, openings: {}, rows: rowsOut };
-  if (isMulti(sh)) {
+  var month = { ym: tabYm(sh.getName()), tab: sh.getName(), opening: 0, openings: {}, rows: rowsOut }, multi = isMulti(sh);
+  if (multi) {
     var t = sh.getRange(1, TABLE_COL, 2, TABLE_WIDTH).getValues(), foyer = {};
     ctx.accounts.forEach(function (a) { foyer[a.name] = a.type === 'Foyer'; });
     t[0].forEach(function (name, k) {
@@ -326,7 +326,8 @@ function readMonth(sh, ctx) {
       id: id, row: FIRST_ROW + i, date: ymd(v[COL.date - 1], ctx.tz), means: str(v[COL.means - 1]), label: label,
       credit: credit, debit: debit, cat: cat || 'Divers', sub: cat ? str(v[COL.sub - 1]) : 'À classer',
       who: list(v[COL.who - 1]).length ? list(v[COL.who - 1]) : [ctx.people[0]],
-      account: str(v[COL.account - 1]) || ctx.defaultAccount, ref: str(v[COL.ref - 1]),
+      // A single-account tab has one account whatever column L holds (Julie may keep notes there).
+      account: multi ? str(v[COL.account - 1]) || ctx.defaultAccount : ctx.defaultAccount, ref: multi ? str(v[COL.ref - 1]) : '',
       forecast: forecast, envelope: forecast && id.indexOf('env:') === 0 // un-bolded by hand, it is a real line
     });
   });
@@ -624,10 +625,11 @@ function passForecast(ss, id, amount, date, ref) {
   values[COL.sub] = old[COL.sub - 1];
   values[COL.who] = old[COL.who - 1];
   values[COL.id] = newId();
-  values[COL.account] = old[COL.account - 1];
   if (ref) values[COL.ref] = str(ref);
   var sh = ensureMonth(ss, date.slice(0, 7));
   if (!sh) throw new Error('Pas d\'onglet « ' + tabName(date.slice(0, 7)) + ' » dans le Sheets pour cette date.');
+  var account = accountFor(ss, sh, old[COL.account - 1]); // another account cannot land in a single-account month
+  if (account) values[COL.account] = account;
   removeRow(ss, at);
   insertReal(ss, sh, date, values);
 }
@@ -719,6 +721,7 @@ function removeRow(ss, at) {
 // With several accounts, F is the balance of the row's own account and the balance table is laid again.
 function relayBalance(ss, sh) {
   var last = Math.max(MIN_LAST_ROW, contentLastRow(sh)), formulas = [], multi = isMulti(sh);
+  if (multi) fillAccounts(ss, sh, FIRST_ROW, last); // a restored or hand-typed row without account is the default one's
   for (var r = FIRST_ROW; r <= last; r++) formulas.push([balanceFormula(r, multi)]);
   sh.getRange(FIRST_ROW, COL.balance, formulas.length, 1).setFormulas(formulas);
   if (multi) layTable(ss, sh);
@@ -738,11 +741,12 @@ function balanceOk(ss, sh) {
 }
 
 // One account: report + credits − debits down to the row. Several: the same for the row's account only (L), from row 4
-// so that a row inserted at the top stays counted; a row without account shows nothing.
+// so that a row inserted at the top stays counted; a row without account, or with one not in the table, shows nothing.
 function balanceFormula(r, multi) {
   if (!multi) return '=F' + (r === FIRST_ROW ? 1 : r - 1) + '+D' + r + '-E' + r;
   var sum = function (c) { return 'SUMIF($L$4:L' + r + ',L' + r + ',$' + c + '$4:' + c + r + ')'; };
-  return '=IF(L' + r + '="","",SUMIF($O$1:$Z$1,L' + r + ',$O$2:$Z$2)+' + sum('D') + '-' + sum('E') + ')';
+  // An account missing from the table (renamed in Comptes) shows nothing either, rather than a balance from a 0 report.
+  return '=IF(L' + r + '="","",IF(COUNTIF($O$1:$Z$1,L' + r + ')=0,"",SUMIF($O$1:$Z$1,L' + r + ',$O$2:$Z$2)+' + sum('D') + '-' + sum('E') + '))';
 }
 
 function isMulti(sh) {
@@ -820,7 +824,8 @@ function convertToAccounts() {
       cats.getRange(row, idx['Sous-catégorie'] + 1).setValue('Argent de poche');
       if (idx['Emoji'] !== undefined) cats.getRange(row, idx['Emoji'] + 1).setValue('👛');
     }
-    var rule = SpreadsheetApp.newDataValidation().requireValueInList(names, true).setAllowInvalid(false).build();
+    // The dropdown reads the Comptes tab, so an account added later can be picked too.
+    var rule = SpreadsheetApp.newDataValidation().requireValueInRange(sheet(ss, 'Comptes').getRange('A2:A'), true).setAllowInvalid(false).build();
     monthTabs(ss).filter(function (t) { return t.ym >= currentYm(); }).forEach(function (t) {
       var sh = t.sh;
       if (!isMulti(sh)) {
@@ -1105,6 +1110,7 @@ function addUnknownAccounts(ss, session) {
   var tab = ss.getSheetByName('Comptes');
   if (!tab) return;
   var known = readAccounts(ss).map(function (a) { return a.iban; }), idx = headerIndex(tab), label = BANKS[session.bank].label;
+  if (!known.length) return; // the first row is the default account: Anthony fills it, not a sign-in
   session.accounts.forEach(function (a) {
     if (!a.iban || known.indexOf(a.iban) >= 0) return;
     var row = tab.getLastRow() + 1, cells = { 'Nom': label + ' ••' + a.iban, 'Type': 'À régler', 'Banque': label, 'IBAN': a.iban };
@@ -1242,10 +1248,14 @@ function bankTransactions(from, to) {
     s.accounts.slice().forEach(function (a) {
       if (a.iban && seen[a.iban]) return;
       if (a.iban) seen[a.iban] = true;
-      var acc = a.iban ? byIban[a.iban] : accounts[0];
+      // Only the old single session has accounts without IBAN: they are the default account's.
+      var acc = a.iban ? byIban[a.iban] : s.id ? null : accounts[0];
       if (acc && acc.type === 'À régler') return;
       var name = acc ? acc.name : '';
-      if (accounts.length && !acc) { errors.push({ account: BANKS[s.bank].label + ' ••' + a.iban, message: 'compte absent de l\'onglet Comptes' }); return; }
+      if (accounts.length && !acc) {
+        errors.push({ account: BANKS[s.bank].label + (a.iban ? ' ••' + a.iban : ''), message: a.iban ? 'compte absent de l\'onglet Comptes' : 'la banque ne donne pas son IBAN' });
+        return;
+      }
       var lines;
       try { lines = accountLines(ss, s, a, query); }
       catch (e) { errors.push({ account: name || BANKS[s.bank].label, message: e.message }); return; }

@@ -120,10 +120,13 @@ assert.deepEqual(plain(api.map((o) => [o.posted, o.date, o.amount, o.card, o.mer
   const op = (date, label, amount, account, ref = '') => ({ posted: date, date, label, amount, card: false, merchant: label, account, ref });
   const base = (rows) => ({ categories: [], accounts, people: ['Foyer', 'Alex'], months: [{ ym: '2026-11', tab: 'Novembre 2026', opening: 0, rows }] });
 
-  // ref match wins, even with another amount or date
-  let d = base([r('2026-11-02', 'Shop', 10, 'Joint', { ref: 'eb-1' }), r('2026-11-20', 'Typed', 99, 'Joint', { ref: 'eb-2' })]);
-  let res = Bank.reconcile(d, [op('2026-11-20', 'SHOP', 99, 'Joint', 'eb-1')], '2026-11');
+  // ref match wins over a row with the same amount closer in date
+  let d = base([r('2026-11-02', 'Shop', 10, 'Joint', { ref: 'eb-1' }), r('2026-11-05', 'Typed', 10, 'Joint')]);
+  let res = Bank.reconcile(d, [op('2026-11-05', 'SHOP', 10, 'Joint', 'eb-1')], '2026-11');
   assert.deepEqual(res.known.map((x) => x.row.label), ['Shop']);
+  // M7 (graded up): a reference match needs the same amount too
+  d = base([r('2026-11-02', 'Shop', 10, 'Joint', { ref: 'eb-1' })]);
+  assert.equal(Bank.reconcile(d, [op('2026-11-25', 'OTHER', 55, 'Joint', 'eb-1')], '2026-11').known.length, 0);
   // rows of another account never matched
   d = base([r('2026-11-03', 'Bakery', 4.5, 'Main')]);
   res = Bank.reconcile(d, [op('2026-11-03', 'BAKERY', 4.5, 'Joint')], '2026-11');

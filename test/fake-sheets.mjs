@@ -1,6 +1,6 @@
 // In-memory stand-in for the parts of SpreadsheetApp that Code.gs uses, so the month-tab logic runs under node.
 // Formulas understood: + and -, numbers, "strings", cell and range references (A1, $A$1, 'Tab'!A1, $A$4:A9, $D$4:$D),
-// IF(a=b, x, y), SUMIF and SUMIFS (criterion "<>" = not empty): enough for the running balances and the balance table.
+// IF(a=b, x, y), COUNTIF, SUMIF and SUMIFS (criterion "<>" = not empty): enough for the running balances and the balance table.
 const blank = () => ({ v: '', f: '', bold: false });
 
 export class Sheet {
@@ -81,6 +81,7 @@ function evaluate(sheet, src) {
   const call = (name, a) => {
     if (name === 'IF') return val(a[0]) ? val(a[1]) : val(a[2]);
     if (name === 'SUMIF') return sumIfs(a[2], [[a[0], val(a[1])]]);
+    if (name === 'COUNTIF') { let k = 0; for (let r = a[0].r1; r <= a[0].r2; r++) for (let c = a[0].c1; c <= a[0].c2; c++) if (String(a[0].sh.value(r, c)) === String(val(a[1]))) k++; return k; }
     if (name === 'SUMIFS') { const p = []; for (let k = 1; k < a.length; k += 2) p.push([a[k], val(a[k + 1])]); return sumIfs(a[0], p); }
     return fail();
   };
@@ -170,7 +171,7 @@ export function loadCodeFrom(src, book, today) {
     SpreadsheetApp: {
       getActive: () => book, getUi: () => ({}), flush: () => {},
       newDataValidation: () => { const rule = { list: null, allowInvalid: true };
-        const b = { requireValueInList: (l) => { rule.list = l; return b; }, setAllowInvalid: (x) => { rule.allowInvalid = x; return b; }, build: () => rule };
+        const b = { requireValueInList: (l) => { rule.list = l; return b; }, requireValueInRange: (r) => { rule.range = r; return b; }, setAllowInvalid: (x) => { rule.allowInvalid = x; return b; }, build: () => rule };
         return b; }
     },
     Session: { getScriptTimeZone: () => 'Europe/Paris' },

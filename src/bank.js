@@ -115,7 +115,7 @@ function reconcile(data, ops, ym) {
     // Typed in another month than the one the bank booked it in: a move is offered.
     if (home[r.id] !== t.date.slice(0, 7)) out.shift.push({ op: op, row: r, from: home[r.id], date: t.date });
   };
-  pass(function (r, op) { return !r.forecast && r.ref && r.ref === op.ref; }, known);
+  pass(function (r, op) { return !r.forecast && r.ref && r.ref === op.ref && Math.abs(signed(r) - op.amount) < 0.005; }, known);
   pass(function (r, op) { return !r.forecast && Math.abs(r.debit - r.credit - op.amount) < 0.005 && near(r, op, 3); }, known);
   // A transfer whose two halves are both at the bank is never offered as "maybe the same" as another row.
   var opLegs = multi ? todo.map(function (t) { return { amount: t.op.amount, date: t.op.posted, account: acct(t.op), op: t.op }; }) : [];

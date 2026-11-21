@@ -425,11 +425,12 @@ const withAccounts = (b) => { b.add('Comptes', [['Nom', 'Type', 'Personne', 'Ban
     { name: 'Joint', type: 'Foyer', person: '', bank: 'Bank B', iban: '0042' }, { name: 'Own A', type: 'Perso', person: 'Alex', bank: 'Bank B', iban: '9876' }]);
 }
 {
-  // row account defaults: empty L = first account, M = bank reference
-  const b = withAccounts(book()), nov = b.getSheetByName('Novembre 2026');
+  // row account defaults: empty L = first account, M = bank reference (read on tabs with several accounts only)
+  const b = withAccounts(book()), nov = b.getSheetByName('Novembre 2026'), code = loadCode(b);
   nov.getRange(6, 12, 1, 2).setValues([['Joint', 'eb-1']]);
-  const rows = loadCode(b).readMonth(nov).rows;
-  assert.deepEqual(rows.slice(0, 2).map((r) => [r.account, r.ref]), [['Main', ''], ['Joint', 'eb-1']]);
+  assert.deepEqual(code.readMonth(nov).rows.slice(0, 2).map((r) => [r.account, r.ref]), [['Main', ''], ['Main', '']], 'single-account tab');
+  code.convertToAccounts();
+  assert.deepEqual(code.readMonth(nov).rows.slice(0, 2).map((r) => [r.account, r.ref]), [['Main', ''], ['Joint', 'eb-1']]);
   const plainRows = loadCode(book()).readMonth(book().getSheetByName('Novembre 2026')).rows;
   assert.equal(plainRows[0].account, '', 'without a Comptes tab, no account');
   assert.deepEqual(plain(loadCode(book()).getData(true).accounts), []);
@@ -466,7 +467,7 @@ const snapshot = (sh) => JSON.stringify(sh.rows.map((row) => row.map((x) => [x.v
   assert.equal(at(nov, 4, 15), 909 - 346 - 300 + 2500, 'end of month: forecasts included');
   assert.equal(nov.value(1, 6), '', 'E1/F1 no longer used');
   assert.deepEqual([nov.value(3, 12), nov.value(3, 13)], ['Compte', 'Réf. banque']);
-  assert.ok(nov.getRange(50, 12).getDataValidation().list.includes('Joint'), 'account dropdown');
+  assert.equal(nov.getRange(50, 12).getDataValidation().range.getSheet().getName(), 'Comptes', 'account dropdown');
   assert.ok(loadCode(b).getData(true).categories.some((c) => c.cat === 'Argent de poche' && c.sub === 'Argent de poche'));
   assert.equal(snapshot(oct), octBefore, 'older tabs untouched');
   const m = code.readMonth(nov);
@@ -649,6 +650,70 @@ const fetchNov = (code) => code.bankTransactions('2026-11-01', '2026-11-07');
     assert.deepEqual(fetchNov(code).transactions.map((t) => t.account), [withComptes ? 'Main' : '']);
     assert.equal(code.bankInfo().until, '2027-01-01T00:00:00.000Z');
   }
+}
+
+// ---------------------------------------------------------------- several accounts: final review fixes
+{
+  // C1: a forecast of another account passed into a single-account month is refused
+  const b = multiBook(), code = loadCode(b);
+  code.convertToAccounts();
+  const id = code.saveForecast({ ym: '2026-11', amount: 50, label: 'Joint fc', cat: 'Loisirs', sub: 'Sport', who: ['Foyer'], account: 'Joint' })
+    .months.find((m) => m.ym === '2026-11').rows.find((r) => r.label === 'Joint fc').id;
+  const report = at(b.getSheetByName('Novembre 2026'), 2, 15);
+  assert.throws(() => code.markPassed(id, 50, '2026-10-31'), /qu'un compte/);
+  assert.equal(at(b.getSheetByName('Novembre 2026'), 2, 15), report, 'October balance untouched');
+}
+{
+  // I2: a row reaching a converted tab without account (a restore) gets the default account
+  const b = multiBook(), code = loadCode(b), nov = b.getSheetByName('Novembre 2026');
+  code.deleteExpense('a1');
+  code.convertToAccounts();
+  code.restoreExpense('a1');
+  const row = code.readMonth(nov).rows.find((r) => r.id === 'a1');
+  assert.equal(nov.value(row.row, 12), 'Main');
+  assert.equal(at(nov, row.row, 6), 909);
+}
+{
+  // I3: column L of a single-account tab is not read as an account
+  const b = withAccounts(book()), nov = b.getSheetByName('Novembre 2026');
+  nov.getRange(5, 12).setValue('vu avec Julie');
+  assert.equal(loadCode(b).readMonth(nov).rows[0].account, 'Main');
+}
+{
+  // I4: the account dropdown follows the Comptes tab
+  const b = multiBook(), code = loadCode(b), nov = b.getSheetByName('Novembre 2026');
+  code.convertToAccounts();
+  assert.equal(nov.getRange(50, 12).getDataValidation().range.getSheet().getName(), 'Comptes');
+}
+{
+  // I5: an account without IBAN in a new session is reported, not imported as the default account
+  const { code, srv, connect, tx } = bankBook();
+  srv.iban.n1 = ''; srv.tx.n1 = [tx('n-1', 5)];
+  connect('bourso', { id: 's2', accounts: ['n1'] });
+  const r = fetchNov(code);
+  assert.equal(r.transactions.length, 0);
+  assert.equal(r.errors.length, 1);
+}
+{
+  // I6: an empty Comptes tab gets no account from a sign-in (it would become the default one)
+  const b = book(); b.add('Comptes', [['Nom', 'Type', 'Personne', 'Banque', 'IBAN']]);
+  const code = loadCode(b);
+  code.props().setProperty('EB_APP', 'app'); code.props().setProperty('EB_KEY', 'key');
+  let state;
+  b.eb = (method, path, payload) => path.startsWith('/aspsps') ? { code: 200, body: { aspsps: [{ name: 'BoursoBank' }] } }
+    : path === '/auth' ? (state = payload.state, { code: 200, body: { url: 'u' } })
+    : { code: 200, body: { session_id: 's', access: { valid_until: '2027-02-01T00:00:00.000Z' }, accounts: [{ uid: 'x', account_id: { iban: 'FR761234' }, cash_account_type: 'CACC' }] } };
+  code.bankConnect('bourso'); code.doGet({ parameter: { code: 'c', state } });
+  assert.deepEqual(plain(code.getData(true).accounts), []);
+}
+{
+  // M9 (graded up): a renamed account leaves its rows without a balance rather than a wrong one
+  const b = multiBook(), code = loadCode(b), nov = b.getSheetByName('Novembre 2026');
+  code.convertToAccounts();
+  b.getSheetByName('Comptes').getRange(3, 1).setValue('Commun');
+  code.getData(true);
+  assert.equal(nov.value(6, 12), 'Joint');
+  assert.equal(nov.value(6, 6), '');
 }
 
 console.log('sheets: all checks pass');
