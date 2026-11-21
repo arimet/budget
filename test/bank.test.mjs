@@ -17,7 +17,7 @@ const csv = [
 
 const ops = Bank.parse(csv);
 assert.equal(ops.length, 5);
-assert.deepEqual(plain(ops[0]), { posted: '2026-11-06', date: '2026-11-03', label: 'ACHAT CB AUCHAN.FR 03.11.26 CARTE NUMERO 337 OC', amount: 82.12, card: true, merchant: 'Auchan.fr' });
+assert.deepEqual(plain(ops[0]), { posted: '2026-11-06', date: '2026-11-03', label: 'ACHAT CB AUCHAN.FR 03.11.26 CARTE NUMERO 337 OC', amount: 82.12, card: true, merchant: 'Auchan.fr', account: '' });
 assert.equal(ops[3].amount, -9, 'a credit is a negative spending');
 assert.equal(ops[1].merchant, 'Free Mobile');
 assert.equal(ops[3].merchant, 'C.P.A.M. De Meurthe');
@@ -110,5 +110,63 @@ const api = Bank.fromApi([
 ]);
 assert.deepEqual(plain(api.map((o) => [o.posted, o.date, o.amount, o.card, o.merchant])),
   [['2026-11-05', '2026-11-03', 12.4, true, 'Papa Fries'], ['2026-11-28', '2026-11-28', -2500, false, 'Employeur A']]);
+
+// ---------------------------------------------------------------- several accounts
+{
+  const accounts = [{ name: 'Main', type: 'Foyer', person: '' }, { name: 'Joint', type: 'Foyer', person: '' }, { name: 'Own A', type: 'Perso', person: 'Alex' }];
+  let k = 0;
+  const r = (date, label, debit, account, extra = {}) => ({ id: 'x' + k++, row: 0, date, means: '', label, credit: debit < 0 ? -debit : 0, debit: debit > 0 ? debit : 0,
+    cat: 'Divers', sub: 'À classer', who: ['Foyer'], forecast: false, envelope: false, account, ref: '', ...extra });
+  const op = (date, label, amount, account, ref = '') => ({ posted: date, date, label, amount, card: false, merchant: label, account, ref });
+  const base = (rows) => ({ categories: [], accounts, people: ['Foyer', 'Alex'], months: [{ ym: '2026-11', tab: 'Novembre 2026', opening: 0, rows }] });
+
+  // ref match wins, even with another amount or date
+  let d = base([r('2026-11-02', 'Shop', 10, 'Joint', { ref: 'eb-1' }), r('2026-11-20', 'Typed', 99, 'Joint', { ref: 'eb-2' })]);
+  let res = Bank.reconcile(d, [op('2026-11-20', 'SHOP', 99, 'Joint', 'eb-1')], '2026-11');
+  assert.deepEqual(res.known.map((x) => x.row.label), ['Shop']);
+  // rows of another account never matched
+  d = base([r('2026-11-03', 'Bakery', 4.5, 'Main')]);
+  res = Bank.reconcile(d, [op('2026-11-03', 'BAKERY', 4.5, 'Joint')], '2026-11');
+  assert.equal(res.known.length, 0);
+  assert.equal(res.missing.length, 1);
+  assert.equal(res.orphans.length, 0, 'rows of an account not imported are not orphans');
+  // a row without account belongs to the default account
+  d = base([r('2026-11-03', 'Bakery', 4.5, undefined)]);
+  assert.equal(Bank.reconcile(d, [op('2026-11-03', 'BAKERY', 4.5, 'Main')], '2026-11').known.length, 1);
+
+  // pair foyer to perso is pocket money; pair main to joint is internal; two candidates, no pairing
+  d = base([]);
+  res = Bank.reconcile(d, [op('2026-11-04', 'VIR SEPA POCHE', 200, 'Joint'), op('2026-11-05', 'VIR SEPA POCHE', -200, 'Own A'),
+    op('2026-11-01', 'VIR INST JOINT', 600, 'Main'), op('2026-11-01', 'VIR INST MAIN', -600, 'Joint')], '2026-11');
+  assert.deepEqual(res.missing.map((m) => [m.op.account, m.cat, m.sub, m.who]), [
+    ['Joint', 'Argent de poche', 'Argent de poche', ['Alex']], ['Own A', 'Argent de poche', 'Argent de poche', ['Alex']],
+    ['Main', 'Divers', 'Virements internes', null], ['Joint', 'Divers', 'Virements internes', null]]);
+  // both halves at the bank: not offered as "maybe the same" as a row of the same name
+  d = base([r('2026-11-01', 'Poche Camille', 150, 'Joint', { cat: 'Argent de poche', sub: 'Argent de poche' })]);
+  res = Bank.reconcile(d, [op('2026-11-02', 'VIR SEPA POCHE', 80, 'Joint'), op('2026-11-02', 'VIR SEPA POCHE', -80, 'Own A')], '2026-11');
+  assert.equal(res.differs.length, 0);
+  assert.deepEqual(res.missing.map((m) => m.cat), ['Argent de poche', 'Argent de poche']);
+  // the other half already in the Sheets counts too
+  d = base([r('2026-11-01', 'Vers joint', 600, 'Main', { cat: 'Divers', sub: 'Virements internes' })]);
+  res = Bank.reconcile(d, [op('2026-11-02', 'VIR INST MAIN', -600, 'Joint')], '2026-11');
+  assert.deepEqual([res.missing[0].cat, res.missing[0].sub], ['Divers', 'Virements internes']);
+  d = base([]);
+  res = Bank.reconcile(d, [op('2026-11-04', 'VIR A', 50, 'Joint'), op('2026-11-04', 'VIR B', -50, 'Own A'), op('2026-11-05', 'VIR C', -50, 'Main')], '2026-11');
+  assert.ok(res.missing.every((m) => m.sub !== 'Virements internes' && m.cat !== 'Argent de poche'), 'two candidates: nothing assumed');
+
+  // bourso csv parsed (assumed export header), card date, merchant cleaned
+  const bourso = ['dateOp;dateVal;label;category;categoryParent;supplierFound;amount;comment;accountNum;accountLabel;accountbalance',
+    '2026-11-04;2026-11-04;"CARTE 02/11/26 SHOP TOWN CB*1234";"Courses";"Vie quotidienne";"shop";"-12,50";;00000000000;"Compte";100,00',
+    '2026-11-05;2026-11-05;"PRLV SEPA PHONE CO";"Téléphone";"Logement";"phone";"-9,99";;00000000000;"Compte";90,01',
+    '2026-11-06;2026-11-06;"VIR INST FROM SOMEONE";"Virements";"Virements";"";"25,00";;00000000000;"Compte";115,01', ''].join('\n');
+  const bo = Bank.parse(bourso, 'Joint');
+  assert.deepEqual(bo.map((o) => [o.posted, o.date, o.amount, o.card, o.merchant, o.account]), [
+    ['2026-11-04', '2026-11-02', 12.5, true, 'Shop Town', 'Joint'], ['2026-11-05', '2026-11-05', 9.99, false, 'Phone Co', 'Joint'],
+    ['2026-11-06', '2026-11-06', -25, false, 'From Someone', 'Joint']]);
+  // fromApi keeps account and ref
+  const api = Bank.fromApi([{ status: 'BOOK', credit_debit_indicator: 'DBIT', transaction_amount: { amount: '3' }, booking_date: '2026-11-04',
+    remittance_information: ['CARTE 03/11/26 SHOP CB*9999'], account: 'Own A', ref: 'eb-7' }]);
+  assert.deepEqual([api[0].account, api[0].ref, api[0].date, api[0].merchant], ['Own A', 'eb-7', '2026-11-03', 'Shop']);
+}
 
 console.log('bank: all checks pass');

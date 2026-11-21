@@ -711,28 +711,50 @@ function openPassed(id) {
 }
 
 // ------------------------------------------------------------ bank connection (read only): same check as the CSV export
+// Each sign-in at a bank lasts a few months: a week before its end (or once it is over), the app asks to renew it.
 function bankHtml() {
   var b = S.data.bank;
   if (!b || !b.configured) return '';
-  if (b.until > new Date().toISOString()) return '<button type="button" class="btn importbtn" data-action="bank-fetch">' + icon('download') +
-    'Récupérer depuis la banque</button><p class="hint">Accès à la banque jusqu\'au ' + shortDate(b.until.slice(0, 10)).replace(/\.$/, '') +
-    (b.calls ? ' · ' + b.calls + ' consultation' + (b.calls > 1 ? 's' : '') + ' depuis l\'appli ces dernières 24 h (la banque en accepte environ 4)' : '') + '.</p>';
-  return '<button type="button" class="btn importbtn" data-action="bank-connect">' + icon('download') +
-    (b.until ? 'Reconnecter la banque (accès expiré)' : 'Connecter la banque') + '</button>';
+  var now = new Date().toISOString(), soon = new Date(Date.now() + 7 * 864e5).toISOString();
+  var renew = (b.sessions || []).filter(function (s) { return s.until < soon; }).map(function (s) {
+    return '<div class="note warn"><span>' + esc(s.label) + ' : ' + (s.until < now ? 'l\'accès a expiré' : 'l\'accès se termine le ' + shortDate(s.until.slice(0, 10)).replace(/\.$/, '')) +
+      '. Reconnecte-la pour continuer à récupérer ses opérations.</span><div class="actions end"><button type="button" class="btn small primary" data-action="bank-connect-go" data-bank="' +
+      esc(s.bank) + '">Reconnecter</button></div></div>';
+  }).join('');
+  var other = '<button type="button" class="btn importbtn" data-action="bank-connect">' + icon('plus') + 'Connecter une banque</button>';
+  if (b.until > now) return renew + '<button type="button" class="btn importbtn" data-action="bank-fetch">' + icon('download') +
+    'Récupérer depuis la banque</button><p class="hint">Accès jusqu\'au ' + shortDate(b.until.slice(0, 10)).replace(/\.$/, '') +
+    (b.calls ? ' · ' + b.calls + ' consultation' + (b.calls > 1 ? 's' : '') + ' depuis l\'appli ces dernières 24 h (la banque en accepte environ 4)' : '') + '.</p>' + other;
+  return renew + (renew ? '' : other);
+}
+function openBankChoice() {
+  openSheet('Connecter une banque', '<div class="confirm"><p>La banque te demande de te connecter puis te renvoie vers l\'appli. Seuls les comptes courants sont lus.</p>' +
+    '<div class="actions">' + [['poste', 'La Banque Postale'], ['bourso', 'BoursoBank']].map(function (b) {
+      return '<button type="button" class="btn" data-action="bank-connect-go" data-bank="' + b[0] + '">' + b[1] + '</button>';
+    }).join('') + '</div></div>');
 }
 
 // ------------------------------------------------------------ bank export: what is there, what went through, what is missing
+// La Banque Postale writes Windows-1252, BoursoBank UTF-8. With several accounts, the app asks whose export it is.
 function readBankFile(file) {
   file.arrayBuffer().then(function (buf) {
-    var ops = Bank.parse(new TextDecoder('windows-1252').decode(buf));
-    if (!ops.length) throw new Error('Ce fichier ne ressemble pas à un export CSV de La Banque Postale.');
-    showDiff(Bank.reconcile(S.data, ops), 'Relevé de la banque');
+    var text;
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch (e) { text = new TextDecoder('windows-1252').decode(buf); }
+    if (!Bank.parse(text).length) throw new Error('Ce fichier ne ressemble pas à un export CSV de La Banque Postale ou de BoursoBank.');
+    if (!multi()) return importFile(text, '');
+    S.csv = text;
+    openSheet('Relevé de quel compte ?', '<div class="pills">' + accounts().filter(function (a) { return a.type !== 'À régler'; }).map(function (a) {
+      return '<button type="button" class="pill" data-action="csv-account" data-name="' + esc(a.name) + '">' + esc(a.name) + '</button>';
+    }).join('') + '</div>');
   }).catch(fail);
+}
+function importFile(text, account) {
+  showDiff(Bank.reconcile(S.data, Bank.parse(text, account)), 'Relevé' + (account ? ' · ' + account : ' de la banque'));
 }
 
 // The bank against the Sheets, as a page: lines that differ, missing lines, forecasts passed or still waiting.
-function showDiff(r, title) {
-  S.imp = r; S.impTitle = title;
+function showDiff(r, title, errors) {
+  S.imp = r; S.impTitle = title; r.errors = errors || [];
   S.back = S.tab === 'bank' ? S.back : S.tab; S.tab = 'bank';
   render(); window.scrollTo(0, 0);
 }
@@ -752,6 +774,9 @@ function viewBank() {
     return items ? '<section class="diff"><h2>' + title + ' <span>' + hint + '</span></h2><ul class="implist">' + items + '</ul></section>' : '';
   };
   var out = topbar(S.impTitle, '<button type="button" class="iconbtn" data-action="bank-close" aria-label="Fermer">' + icon('close') + '</button>');
+  if (r.errors.length) out += '<div class="note warn"><span>Pas pu lire ' + (r.errors.length > 1 ? 'ces comptes' : 'ce compte') + ' : les autres sont là.</span><ul>' +
+    r.errors.map(function (e) { return '<li><b>' + esc(e.account) + '</b> · ' + esc(e.message) + '</li>'; }).join('') + '</ul></div>';
+  var where = function (x) { return multi() && x.account ? ' · ' + esc(x.account) : ''; };
   out += '<p class="hint">' + r.known.length + ' identique' + (r.known.length > 1 ? 's' : '') + ' · ' + r.differs.length + ' à vérifier · ' +
     r.missing.length + ' manquante' + (r.missing.length > 1 ? 's' : '') + (r.shift.length ? ' · ' + r.shift.length + ' à déplacer' : '') +
     (r.skipped ? ' · ' + r.skipped + ' hors du mois laissée' + (r.skipped > 1 ? 's' : '') + ' de côté' : '') + '</p>';
@@ -760,7 +785,7 @@ function viewBank() {
     var w = x.row, amt = w.debit - w.credit;
     if (x.choice === undefined) x.choice = x.sure ? 'same' : '';
     var s = Calc.suggest(S.data, x.op.merchant.replace(/\./g, '')) || { cat: 'Divers', sub: 'À classer' };
-    return '<li class="imp dup"><span class="txt"><b>' + esc(w.label) + '</b><small>Sheets : ' + money2(amt) + ' le ' + shortDate(w.date) +
+    return '<li class="imp dup"><span class="txt"><b>' + esc(w.label) + '</b><small>Sheets : ' + money2(amt) + ' le ' + shortDate(w.date) + where(x.op) +
       '<br>Banque : <b>' + money2(x.op.amount) + '</b> le ' + shortDate(x.date) + ' · ' + esc(x.op.merchant) + '</small>' +
       '<small class="impnote">' + (x.why === 'amount' ? 'Montant presque identique, à quelques jours près.' : 'Même nom, montant ou date différents.') + '</small></span>' +
       '<div class="seg wide">' + [['same', 'Même opération'], ['new', 'Deux opérations']].map(function (c) {
@@ -775,8 +800,13 @@ function viewBank() {
     var w = x.row;
     return line('shift', i, w.label, 'Saisie le ' + shortDate(w.date) + ' · ' + money2(w.debit - w.credit) + '<br>Passée en banque le <b>' + shortDate(x.date) + '</b>', '', true);
   }).join('')) + (r.shift.length ? '<p class="hint">Cochée, la ligne part dans le mois où la banque l\'a comptée, à la date de la banque. Elle garde sa mention « CB du… ».</p>' : '');
-  out += section('Opérations manquantes', 'à ajouter', r.missing.map(function (m, i) {
-    return line('add', i, m.op.merchant, shortDate(m.date) + ' · ' + money2(m.op.amount),
+  // Grouped by account, in the order of the Comptes tab.
+  var order = accounts().map(function (a) { return a.name; });
+  var missing = r.missing.map(function (m, i) { return [m, i]; }).sort(function (a, b) { return order.indexOf(a[0].op.account) - order.indexOf(b[0].op.account) || a[1] - b[1]; });
+  out += section('Opérations manquantes', 'à ajouter', missing.map(function (x) {
+    var m = x[0], i = x[1];
+    return line('add', i, m.op.merchant, shortDate(m.date) + ' · ' + money2(m.op.amount) + where(m.op) +
+      (m.who && m.who[0] !== S.data.people[0] ? ' · pour ' + esc(m.who.join(', ')) : ''),
       '<input class="input implabel" data-implabel="' + i + '" value="' + esc(m.op.merchant) + '" aria-label="Libellé" autocomplete="off">' +
       '<select class="input impcat" data-impcat="' + i + '" aria-label="Catégorie">' + catOptions(m.cat, m.sub) + '</select>', true);
   }).join(''));
@@ -807,11 +837,12 @@ function importActions() {
   r.differs.forEach(function (x, i) {
     var w = x.row;
     if (x.choice === 'same') out.push({ type: 'fix', expense: { id: w.id, date: x.date, amount: x.op.amount, cat: w.cat, sub: w.sub, label: w.label, who: w.who,
-      means: /^CB/.test(w.means) ? cbOf(x.op) : w.means } });
+      means: /^CB/.test(w.means) ? cbOf(x.op) : w.means, ref: x.op.ref || undefined } });
     else if (x.choice === 'new') {
       var dc = $('[data-dupcat="' + i + '"]').value.split('|');
       out.push({ type: 'add', expense: { date: x.date, amount: x.op.amount, cat: dc[0], sub: dc[1],
-        label: $('[data-duplabel="' + i + '"]').value.trim() || x.op.merchant, who: [S.data.people[0]], means: x.op.card ? cbOf(x.op) : '' } });
+        label: $('[data-duplabel="' + i + '"]').value.trim() || x.op.merchant, who: [S.data.people[0]], means: x.op.card ? cbOf(x.op) : '',
+        account: x.op.account || undefined, ref: x.op.ref || undefined } });
     }
   });
   document.querySelectorAll('[data-imp]').forEach(function (box) {
@@ -819,7 +850,7 @@ function importActions() {
     var k = box.dataset.imp.split(':'), i = +k[1];
     if (k[0] === 'pass') {
       var p = r.toPass[i];
-      out.push({ type: 'pass', id: p.forecast.id, amount: Math.abs(p.op.amount), date: p.date });
+      out.push({ type: 'pass', id: p.forecast.id, amount: Math.abs(p.op.amount), date: p.date, ref: p.op.ref || undefined });
     } else if (k[0] === 'shift') {
       // Same line, same amount: only its date (and so its month) follows the bank.
       var sx = r.shift[i], sw = sx.row;
@@ -827,8 +858,8 @@ function importActions() {
     } else {
       var m = r.missing[i], cs = $('[data-impcat="' + i + '"]').value.split('|');
       out.push({ type: 'add', expense: { date: m.date, amount: m.op.amount, cat: cs[0], sub: cs[1],
-        label: $('[data-implabel="' + i + '"]').value.trim() || m.op.merchant, who: [S.data.people[0]],
-        means: m.op.card ? 'CB du ' + m.op.date.slice(8) + '/' + m.op.date.slice(5, 7) : '' } });
+        label: $('[data-implabel="' + i + '"]').value.trim() || m.op.merchant, who: m.who || [S.data.people[0]],
+        means: m.op.card ? 'CB du ' + m.op.date.slice(8) + '/' + m.op.date.slice(5, 7) : '', account: m.op.account || undefined, ref: m.op.ref || undefined } });
     }
   });
   return out;
@@ -1197,10 +1228,12 @@ document.addEventListener('click', function (ev) {
     case 'restore':
       busy(t, true);
       call('restoreExpense', t.dataset.id).then(function (d) { setData(d); toast('Ligne récupérée'); }).catch(function (e) { busy(t, false); fail(e); }); break;
-    case 'bank-connect':
+    case 'bank-connect': openBankChoice(); break;
+    case 'bank-connect-go':
       // The bank's sign-in comes back to the server, which ends on a page pointing back to the app.
       busy(t, true);
-      call('bankConnect').then(function (r) { location.href = r.url; }).catch(function (e) { busy(t, false); fail(e); }); break;
+      call('bankConnect', t.dataset.bank).then(function (r) { location.href = r.url; }).catch(function (e) { busy(t, false); fail(e); }); break;
+    case 'csv-account': closeSheet(); importFile(S.csv, t.dataset.name); S.csv = null; break;
     case 'bank-fetch':
       busy(t, true);
       // The month shown, from the 1st to its last day.
@@ -1209,7 +1242,7 @@ document.addEventListener('click', function (ev) {
       call('bankTransactions', ym + '-01', end < today() ? end : today()).then(function (r) {
         busy(t, false);
         S.data.bank.calls = r.calls;
-        showDiff(Bank.reconcile(S.data, Bank.fromApi(r.transactions), ym), 'Banque · ' + monthName(ym));
+        showDiff(Bank.reconcile(S.data, Bank.fromApi(r.transactions), ym), 'Banque · ' + monthName(ym), r.errors);
       }).catch(function (e) { busy(t, false); fail(e); load(true); }); break;
     case 'bank-close': S.tab = S.back; render(); break;
     case 'dup-choice':

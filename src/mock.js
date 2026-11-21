@@ -11,7 +11,8 @@ const book = new Book();
 const code = loadCodeFrom(gs, book, today);
 // The bank connection: configured and consented for 3 months (calls answered further down, in `api`).
 code.props().setProperty('EB_APP', 'mock'); code.props().setProperty('EB_KEY', 'mock');
-code.props().setProperty('EB_UNTIL', new Date(Date.now() + 90 * 864e5).toISOString());
+code.props().setProperty('EB_SESSIONS', JSON.stringify([{ id: 'p', bank: 'poste', until: new Date(Date.now() + 90 * 864e5).toISOString(), accounts: [] },
+  { id: 'b', bank: 'bourso', until: new Date(Date.now() + 5 * 864e5).toISOString(), accounts: [] }])); // the second one ends soon
 const DEF = new Function(gs + ';return { categories: DEFAULT_CATEGORIES, people: DEFAULT_PEOPLE };')();
 book.add('Personnes', [['Nom']].concat(DEF.people.concat(['Alex', 'Camille']).map((p) => [p])));
 book.add('Catégories', [['Catégorie', 'Sous-catégorie', 'Emoji', 'Mots-clés']]
@@ -91,20 +92,25 @@ const api = { getData: code.getData, saveExpense: code.saveExpense, deleteExpens
   markPassed: code.markPassed, saveForecast: code.saveForecast, prepareMonth: code.prepareMonth, importBank: code.importBank,
   // The bank connection, connected for 3 months, with two lines of this month.
   bankConnect: () => ({ url: './' }),
-  bankTransactions: () => ({ calls: 2, transactions: [
+  bankTransactions: () => ({ calls: 2, errors: [{ account: 'Perso Alex', message: 'Banque : erreur 500' }], transactions: [
+    // Pocket money from the joint account to a personal one: both halves, paired at import.
+    { status: 'BOOK', credit_debit_indicator: 'DBIT', transaction_amount: { amount: '80.00' }, booking_date: today.slice(0, 8) + '02',
+      remittance_information: ['VIR SEPA ARGENT DE POCHE'], account: 'Joint', ref: 'mock-j1' },
+    { status: 'BOOK', credit_debit_indicator: 'CRDT', transaction_amount: { amount: '80.00' }, booking_date: today.slice(0, 8) + '02',
+      remittance_information: ['VIR SEPA ARGENT DE POCHE'], account: 'Perso Camille', ref: 'mock-c1' },
     // Paid at the end of last month, booked this month: the app offers to move the line.
     { status: 'BOOK', credit_debit_indicator: 'DBIT', transaction_amount: { amount: '27.36', currency: 'EUR' }, booking_date: today.slice(0, 8) + '02',
-      remittance_information: ['ACHAT CB PHARMACIE 27.' + ymOf(1).slice(5) + '.' + ymOf(1).slice(2, 4)] },
+      account: 'Principal', remittance_information: ['ACHAT CB PHARMACIE 27.' + ymOf(1).slice(5) + '.' + ymOf(1).slice(2, 4)] },
     { status: 'BOOK', credit_debit_indicator: 'DBIT', transaction_amount: { amount: '6.60', currency: 'EUR' }, booking_date: today.slice(0, 8) + '03',
-      remittance_information: ['ACHAT CB MARIE BLACHERE 02.' + today.slice(5, 7) + '.' + today.slice(2, 4)] },
+      account: 'Principal', remittance_information: ['ACHAT CB MARIE BLACHERE 02.' + today.slice(5, 7) + '.' + today.slice(2, 4)] },
     { status: 'BOOK', credit_debit_indicator: 'DBIT', transaction_amount: { amount: '82.12', currency: 'EUR' }, booking_date: today.slice(0, 8) + '02',
-      remittance_information: ['ACHAT CB AUCHAN 01.' + today.slice(5, 7) + '.' + today.slice(2, 4)] },
+      account: 'Principal', remittance_information: ['ACHAT CB AUCHAN 01.' + today.slice(5, 7) + '.' + today.slice(2, 4)] },
     { status: 'BOOK', credit_debit_indicator: 'DBIT', transaction_amount: { amount: '5.50', currency: 'EUR' }, booking_date: today.slice(0, 8) + '04',
-      remittance_information: ['ACHAT CB EASYPARK 03.' + today.slice(5, 7) + '.' + today.slice(2, 4)] },
+      account: 'Principal', remittance_information: ['ACHAT CB EASYPARK 03.' + today.slice(5, 7) + '.' + today.slice(2, 4)] },
     { status: 'BOOK', credit_debit_indicator: 'DBIT', transaction_amount: { amount: '23.80', currency: 'EUR' }, booking_date: today,
-      remittance_information: ['ACHAT CB BOULANGERIE CILLA ' + today.slice(8, 10) + '.' + today.slice(5, 7) + '.' + today.slice(2, 4)] },
+      account: 'Principal', remittance_information: ['ACHAT CB BOULANGERIE CILLA ' + today.slice(8, 10) + '.' + today.slice(5, 7) + '.' + today.slice(2, 4)] },
     { status: 'BOOK', credit_debit_indicator: 'DBIT', transaction_amount: { amount: '39.99', currency: 'EUR' }, booking_date: today,
-      creditor: { name: 'FREE TELECOM' }, remittance_information: ['PRELEVEMENT DE FREE TELECOM'] }] }) };
+      account: 'Principal', creditor: { name: 'FREE TELECOM' }, remittance_information: ['PRELEVEMENT DE FREE TELECOM'] }] }) };
 
 // Google sign-in in the preview: the fake button sends "mock", exchanged for a session key like on the real server.
 const MOCK_TOKEN = 'mock-session-key-0000000000000000';
