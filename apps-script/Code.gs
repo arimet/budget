@@ -915,11 +915,13 @@ function testBank() {
     catch (e) { lines.push('❌ ' + name + ' : ' + (CacheService.getScriptCache().get('EB_LAST_ERROR') || e.message)); }
   };
   if (!uids.length) lines.push('Aucun compte connecté.');
-  try {
-    var b = lbp();
-    lines.push('ℹ️ ' + b.name + ' chez Enable Banking : ' + JSON.stringify({ beta: b.beta, psu_headers: b.required_psu_headers, consent: b.maximum_consent_validity,
-      psu_types: b.psu_types, auth: (b.auth_methods || []).map(function (m) { return m.name + '/' + m.psu_type; }) }));
-  } catch (e) { lines.push('❌ Liste des banques : ' + e.message); }
+  Object.keys(BANKS).forEach(function (key) {
+    try {
+      var b = aspspFor(key);
+      lines.push('ℹ️ ' + b.name + ' chez Enable Banking : ' + JSON.stringify({ beta: b.beta, psu_headers: b.required_psu_headers, consent: b.maximum_consent_validity,
+        psu_types: b.psu_types, auth: (b.auth_methods || []).map(function (m) { return m.name + '/' + m.psu_type; }) }));
+    } catch (e) { lines.push('❌ ' + e.message); }
+  });
   uids.slice(0, 1).forEach(function (uid) {
     tryIt('Soldes', '/accounts/' + encodeURIComponent(uid) + '/balances');
     tryIt('Opérations du ' + from + ' au ' + to, '/accounts/' + encodeURIComponent(uid) + '/transactions?date_from=' + from + '&date_to=' + to);
@@ -952,12 +954,14 @@ function ebFetch(method, path, payload) {
   if (res.getResponseCode() >= 300) throw new Error('Banque : ' + (out.message || out.error || 'erreur ' + res.getResponseCode()) + (out.detail ? ' (' + JSON.stringify(out.detail) + ')' : ''));
   return out;
 }
-// La Banque Postale as Enable Banking names it, with how long its consent can last.
-function lbp() {
-  var bank = (ebFetch('get', '/aspsps?country=FR').aspsps || []).filter(function (a) { return /banque postale/i.test(a.name); })[0];
-  if (!bank) throw new Error('La Banque Postale n\'est pas dans la liste d\'Enable Banking.');
+// The banks the app connects to, as Enable Banking names them, with how long their consent can last.
+var BANKS = { poste: { label: 'La Banque Postale', re: /banque postale/i }, bourso: { label: 'BoursoBank', re: /bourso/i } };
+function aspspFor(key) {
+  var b = BANKS[key], bank = (ebFetch('get', '/aspsps?country=FR').aspsps || []).filter(function (a) { return b.re.test(a.name); })[0];
+  if (!bank) throw new Error(b.label + ' n\'est pas dans la liste d\'Enable Banking.');
   return bank;
 }
+function lbp() { return aspspFor('poste'); }
 
 // Starts the bank's sign-in: the app opens the returned URL; the bank comes back to doGet.
 function bankConnect() {

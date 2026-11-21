@@ -124,6 +124,7 @@ export function loadCodeFrom(src, book, today) {
       // Not SHA-256: a stable stand-in so the password checks run under node and in the browser preview.
       computeDigest: (alg, text) => Array.from(String(text)).map((c, i) => (c.charCodeAt(0) * 31 + i) % 256),
       base64Encode: (bytes) => bytes.join('.'),
+      base64EncodeWebSafe: (x) => String(x).length.toString(36), computeRsaSha256Signature: () => 'sig',
       sleep: () => {},
       DigestAlgorithm: { SHA_256: 'sha256' }, Charset: { UTF_8: 'utf8' },
       formatDate: (d, tz, f) => f.replace('yyyy', d.getFullYear()).replace('MM', pad(d.getMonth() + 1)).replace('dd', pad(d.getDate()))
@@ -132,7 +133,12 @@ export function loadCodeFrom(src, book, today) {
       getProperty: (k) => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = String(v); }, deleteProperty: (k) => { delete props[k]; } }) },
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: (t) => ({ text: t, setMimeType() { return this; } }) },
     // Google's tokeninfo endpoint: the test registers which ID tokens exist (book.idTokens) and what they say.
-    UrlFetchApp: { fetch: (url) => {
+    // Enable Banking: a test sets book.eb = (method, path, payload) => ({ code, body }).
+    UrlFetchApp: { fetch: (url, opts = {}) => {
+      if (url.startsWith('https://api.enablebanking.com')) {
+        const r = book.eb(opts.method || 'get', url.slice(29), opts.payload && JSON.parse(opts.payload));
+        return { getResponseCode: () => r.code, getContentText: () => JSON.stringify(r.body) };
+      }
       const t = decodeURIComponent(url.split('id_token=')[1] || ''), info = (book.idTokens || {})[t];
       return { getResponseCode: () => (info ? 200 : 400), getContentText: () => JSON.stringify(info || { error: 'invalid_token' }) };
     } },

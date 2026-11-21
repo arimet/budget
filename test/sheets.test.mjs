@@ -405,4 +405,14 @@ const env = (b, name, key) => loadCode(b).readMonth(b.getSheetByName(name)).rows
   assert.deepEqual(post({ token: again, fn: 'getData', args: [] }), { error: 'auth' }, 'revoked from the Sheets menu');
 }
 
+// ---------------------------------------------------------------- several accounts, Task 1: banks at Enable Banking
+{
+  const b = book(), code = loadCode(b);
+  b.eb = (method, path) => (path.startsWith('/aspsps') ? { code: 200, body: { aspsps: [{ name: 'La Banque Postale' }, { name: 'BoursoBank' }] } } : { code: 404, body: {} });
+  assert.equal(code.aspspFor('bourso').name, 'BoursoBank');
+  assert.equal(code.aspspFor('poste').name, 'La Banque Postale');
+  b.eb = () => ({ code: 200, body: { aspsps: [] } });
+  assert.throws(() => code.aspspFor('bourso'), /BoursoBank n'est pas dans la liste d'Enable Banking/);
+}
+
 console.log('sheets: all checks pass');
