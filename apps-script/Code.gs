@@ -3,8 +3,10 @@
 
 // Settings tabs; the money itself lives in one tab per month, laid out like a hand-kept ledger.
 var TABS = {
-  'Charges fixes': ['Nom', 'CB / Chèque', 'Montant', 'Jour', 'Catégorie', 'Sous-catégorie', 'Pour', 'Mois', 'Début', 'Fin'],
-  'Budgets': ['Catégorie', 'Sous-catégorie', 'Libellé', 'Montant mensuel', 'Depuis'],
+  // Compte: where the line is paid (empty: the default account). Vers: for a monthly transfer, the account it goes to.
+  'Charges fixes': ['Nom', 'CB / Chèque', 'Montant', 'Jour', 'Catégorie', 'Sous-catégorie', 'Pour', 'Mois', 'Début', 'Fin', 'Compte', 'Vers'],
+  // Compte: the account whose tab line shows the envelope; spending on every household account lowers it.
+  'Budgets': ['Catégorie', 'Sous-catégorie', 'Libellé', 'Montant mensuel', 'Depuis', 'Compte'],
   'Plan': ['Type', 'Poste', 'Ligne', 'Montant', 'Catégories'],
   'Catégories': ['Catégorie', 'Sous-catégorie', 'Emoji', 'Mots-clés'],
   'Personnes': ['Nom'],
@@ -337,7 +339,7 @@ function readContext(ss) {
   var tz = ss.getSpreadsheetTimeZone();
   var budgets = rows(ss, 'Budgets').filter(function (r) { return str(r['Catégorie']); }).map(function (r) {
     return { cat: str(r['Catégorie']), sub: str(r['Sous-catégorie']), label: str(r['Libellé']) || str(r['Sous-catégorie']) || str(r['Catégorie']),
-      amount: num(r['Montant mensuel']), since: ym(r['Depuis'], tz) };
+      amount: num(r['Montant mensuel']), since: ym(r['Depuis'], tz), account: str(r['Compte']) };
   });
   var envelopes = {};
   budgets.forEach(function (b) { envelopes[b.label] = b.cat + '|' + b.sub; });
@@ -430,7 +432,8 @@ function readFixed(ss, ctx) {
   return rows(ss, 'Charges fixes').filter(function (r) { return str(r['Nom']); }).map(function (r) {
     return { name: str(r['Nom']), means: str(r['CB / Chèque']), amount: num(r['Montant']), day: Math.round(num(r['Jour'])) || 1,
       cat: str(r['Catégorie']), sub: str(r['Sous-catégorie']), who: list(r['Pour']).length ? list(r['Pour']) : [ctx.people[0]],
-      months: list(r['Mois']).map(Number).filter(Boolean), start: ym(r['Début'], ctx.tz), end: ym(r['Fin'], ctx.tz) };
+      months: list(r['Mois']).map(Number).filter(Boolean), start: ym(r['Début'], ctx.tz), end: ym(r['Fin'], ctx.tz),
+      account: str(r['Compte']), to: str(r['Vers']) };
   });
 }
 
@@ -469,7 +472,10 @@ function writeExpense(ss, e) {
   values[COL.who] = e.who.join(', ');
   values[COL.id] = id;
   var at = e.id ? findById(ss, e.id) : null;
-  if (isMulti(sh)) values[COL.account] = str(e.account) || (at ? str(at.sh.getRange(at.row, COL.account).getValue()) : '') || defaultAccount(ss);
+  var old = at ? at.sh.getRange(at.row, 1, 1, WIDTH).getValues()[0] : [];
+  var account = accountFor(ss, sh, e.account || old[COL.account - 1]);
+  if (account) values[COL.account] = account;
+  if (e.ref !== undefined || old[COL.ref - 1]) values[COL.ref] = e.ref !== undefined ? str(e.ref) : old[COL.ref - 1];
   // Without a mention from the app, an edited line keeps how it was paid ("Chèque n° …", "Retrait …", an empty cell); card lines follow the date.
   var oldMeans = at ? str(at.sh.getRange(at.row, COL.means).getValue()) : '';
   if (at && typeof e.means !== 'string' && oldMeans.indexOf('CB') !== 0) values[COL.means] = oldMeans; // the app did not say: keep it
@@ -484,6 +490,17 @@ function writeExpense(ss, e) {
 
 // A forecast ("À venir"), new or edited: a bold line without a date, at the bottom of its month. Amount < 0 = to receive.
 // Deleting one goes through deleteExpense(id, false).
+// The account a line of `sh` is written to: '' on a single-account tab (column L stays as Julie keeps it),
+// else the given one or the default. Refuses an account "Comptes" does not list, or another account in a single-account tab.
+function accountFor(ss, sh, given) {
+  given = str(given);
+  var names = accountNames(ss);
+  if (given && names.indexOf(given) < 0) throw new Error('Compte inconnu : « ' + given + ' ».');
+  if (isMulti(sh)) return given || names[0];
+  if (given && given !== names[0]) throw new Error('L\'onglet « ' + sh.getName() + ' » n\'a qu\'un compte : menu Budget → Passer à plusieurs comptes.');
+  return '';
+}
+
 function saveForecast(e) {
   withLock(function () {
     var ss = SpreadsheetApp.getActive(), amount = Number(e.amount);
@@ -495,7 +512,8 @@ function saveForecast(e) {
     if (at && !isBold(at.sh, at.row)) throw new Error('Cette opération est déjà passée : modifie-la dans les opérations du mois.');
     var sh = ensureMonth(ss, e.ym);
     if (!sh) throw new Error('On ne prévoit rien pour un mois passé.');
-    var values = {};
+    var values = {}, account = accountFor(ss, sh, e.account || (at ? at.sh.getRange(at.row, COL.account).getValue() : ''));
+    if (account) values[COL.account] = account;
     values[COL.means] = typeof e.means === 'string' ? e.means : at ? at.sh.getRange(at.row, COL.means).getValue() : '';
     values[COL.label] = e.label || e.sub || e.cat;
     values[COL.credit] = amount < 0 ? Math.round(-amount * 100) / 100 : '';
@@ -589,7 +607,7 @@ function markPassed(id, amount, date) {
   return getData();
 }
 
-function passForecast(ss, id, amount, date) {
+function passForecast(ss, id, amount, date, ref) {
   amount = Number(amount);
   if (!isFinite(amount) || amount <= 0) throw new Error('Montant invalide.');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Date invalide.');
@@ -606,6 +624,8 @@ function passForecast(ss, id, amount, date) {
   values[COL.sub] = old[COL.sub - 1];
   values[COL.who] = old[COL.who - 1];
   values[COL.id] = newId();
+  values[COL.account] = old[COL.account - 1];
+  if (ref) values[COL.ref] = str(ref);
   var sh = ensureMonth(ss, date.slice(0, 7));
   if (!sh) throw new Error('Pas d\'onglet « ' + tabName(date.slice(0, 7)) + ' » dans le Sheets pour cette date.');
   removeRow(ss, at);
@@ -618,10 +638,10 @@ function importBank(actions) {
   withLock(function () {
     var ss = SpreadsheetApp.getActive();
     actions.forEach(function (a) {
-      if (a.type === 'pass') passForecast(ss, a.id, a.amount, a.date);
+      if (a.type === 'pass') passForecast(ss, a.id, a.amount, a.date, a.ref);
       // 'fix': a line already in the Sheets takes the bank's amount and date (it keeps its id).
       else if (a.type === 'add' || a.type === 'fix') writeExpense(ss, { id: a.type === 'fix' ? a.expense.id : null, date: a.expense.date, amount: a.expense.amount, cat: a.expense.cat, sub: a.expense.sub,
-        label: a.expense.label, who: a.expense.who, means: a.expense.means });
+        label: a.expense.label, who: a.expense.who, means: a.expense.means, account: a.expense.account, ref: a.expense.ref });
     });
     refreshEnvelopes(ss);
   });
@@ -855,20 +875,28 @@ function ensureMonth(ss, ymStr) {
   return sh;
 }
 
-// Bold lines of a new month: fixed charges active that month (incomes as credits), then one envelope per budget.
+// Bold lines of a new month: fixed charges active that month (incomes as credits; a transfer "Vers" another account is
+// two lines, out of one account and into the other), then one envelope per budget. In a single-account tab, a line
+// for another account than the default one is left out.
 function writeForecasts(ss, sh, ymStr) {
-  var ctx = readContext(ss), out = [];
+  var ctx = readContext(ss), out = [], multi = isMulti(sh);
+  var line = function (account, o) {
+    if (multi) o.push(account || ctx.defaultAccount);
+    else if (account && account !== ctx.defaultAccount) return;
+    out.push(o);
+  };
   readFixed(ss, ctx).filter(function (f) { return fixedActive(f, ymStr); }).forEach(function (f) {
-    var credit = f.cat === 'Revenus';
-    out.push([f.means, f.name, credit ? f.amount : '', credit ? '' : f.amount, f.cat, f.sub, f.who.join(', '), 'prev:' + newId()]);
+    var credit = f.cat === 'Revenus' && !f.to, who = f.who.join(', ');
+    line(f.account, [f.means, f.name, credit ? f.amount : '', credit ? '' : f.amount, f.cat, f.sub, who, 'prev:' + newId()]);
+    if (f.to) line(f.to, ['', f.name, f.amount, '', f.cat, f.sub, who, 'prev:' + newId()]);
   });
   activeBudgets(ctx.budgets, ymStr).forEach(function (b) {
-    out.push(['CB', b.label, '', b.amount, b.cat, b.sub, 'Foyer', 'env:' + b.cat + '|' + b.sub]);
+    line(b.account, ['CB', b.label, '', b.amount, b.cat, b.sub, 'Foyer', 'env:' + b.cat + '|' + b.sub]);
   });
   out.forEach(function (o, i) {
     var row = FIRST_ROW + i;
     sh.getRange(row, COL.means, 1, 4).setValues([[o[0], o[1], o[2], o[3]]]);
-    sh.getRange(row, COL.cat, 1, 4).setValues([[o[4], o[5], o[6], o[7]]]);
+    sh.getRange(row, COL.cat, 1, o.length - 4).setValues([o.slice(4)]);
     sh.getRange(row, 1, 1, WIDTH).setFontWeight('bold');
   });
 }
@@ -891,14 +919,15 @@ function activeBudgets(budgets, ymStr) {
 
 // Envelopes of the current and later months = budget − what was spent in their category, never below 0.
 function refreshEnvelopes(ss) {
-  var ctx = readContext(ss), cur = currentYm();
+  var ctx = readContext(ss), cur = currentYm(), personal = {};
+  ctx.accounts.forEach(function (a) { if (a.type !== 'Foyer') personal[a.name] = true; });
   monthTabs(ss).filter(function (t) { return t.ym >= cur; }).forEach(function (t) {
     var month = readMonth(t.sh, ctx), budgets = {};
     activeBudgets(ctx.budgets, t.ym).forEach(function (b) { budgets[b.cat + '|' + b.sub] = b.amount; });
     var envs = month.rows.filter(function (r) { return r.envelope; });
     var keys = envs.map(function (r) { return r.id.slice(4); }), spent = {};
     month.rows.forEach(function (r) {
-      if (r.forecast) return;
+      if (r.forecast || personal[r.account]) return;
       var k = keys.indexOf(r.cat + '|' + r.sub) >= 0 ? r.cat + '|' + r.sub : r.cat + '|';
       if (keys.indexOf(k) >= 0) spent[k] = (spent[k] || 0) + r.debit - r.credit;
     });

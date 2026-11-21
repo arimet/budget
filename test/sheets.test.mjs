@@ -69,7 +69,7 @@ function book() {
   const b = book(), data = loadCode(b).getData();
   assert.deepEqual(data.months.map((x) => x.ym), ['2026-11']);
   assert.equal(data.today, '2026-11-07');
-  assert.deepEqual(data.budgets[1], { cat: 'Transport', sub: 'Carburant', label: 'Carburant', amount: 100, since: '2026-11' });
+  assert.deepEqual(data.budgets[1], { cat: 'Transport', sub: 'Carburant', label: 'Carburant', amount: 100, since: '2026-11', account: '' });
 }
 
 // ---------------------------------------------------------------- Task 2: writing
@@ -512,6 +512,55 @@ const snapshot = (sh) => JSON.stringify(sh.rows.map((row) => row.map((x) => [x.v
   assert.equal(dec.value(1, 18), 'Own B');
   assert.equal(at(dec, 2, 18), 0);
   assert.equal(dec.value(1, 6), '');
+}
+
+// ---------------------------------------------------------------- several accounts, Task 4: writes follow the account
+{
+  // expense on joint; unknown account refused
+  const b = multiBook(), code = loadCode(b), nov = b.getSheetByName('Novembre 2026');
+  code.convertToAccounts();
+  const id = code.saveExpense({ date: '2026-11-06', amount: 20, cat: 'Loisirs', sub: 'Sport', label: 'Club', who: ['Foyer'], account: 'Joint', ref: 'eb-9' }).saved;
+  const row = code.readMonth(nov).rows.find((r) => r.id === id);
+  assert.deepEqual([row.account, row.ref], ['Joint', 'eb-9']);
+  assert.equal(at(nov, row.row, 6), -102.12, 'Joint balance');
+  code.saveExpense({ id, date: '2026-11-06', amount: 25, cat: 'Loisirs', sub: 'Sport', label: 'Club', who: ['Foyer'] });
+  assert.deepEqual([code.readMonth(nov).rows.find((r) => r.id === id).account, code.readMonth(nov).rows.find((r) => r.id === id).ref], ['Joint', 'eb-9'], 'an edit keeps account and reference');
+  assert.throws(() => code.saveExpense({ date: '2026-11-06', amount: 20, cat: 'Loisirs', sub: 'Sport', label: 'x', who: ['Foyer'], account: 'Nope' }), /Compte inconnu/);
+  const imported = code.importBank([{ type: 'add', expense: { date: '2026-11-06', amount: 7, cat: 'Loisirs', sub: 'Sport', label: 'Imp', who: ['Foyer'], means: '', account: 'Own A', ref: 'eb-10' } }]);
+  const imp = imported.months.find((m) => m.ym === '2026-11').rows.find((r) => r.label === 'Imp');
+  assert.deepEqual([imp.account, imp.ref], ['Own A', 'eb-10']);
+}
+{
+  // a single-account tab refuses another account
+  const b = withAccounts(book()), code = loadCode(b);
+  assert.throws(() => code.saveExpense({ date: '2026-11-06', amount: 20, cat: 'Loisirs', sub: 'Sport', label: 'x', who: ['Foyer'], account: 'Joint' }), /plusieurs comptes/);
+}
+{
+  // fixed transfer writes two forecasts; envelope on its account
+  const b = multiBook(), code = loadCode(b);
+  const fx = b.getSheetByName('Charges fixes');
+  fx.getRange(1, 11, 1, 2).setValues([['Compte', 'Vers']]);
+  fx.getRange(5, 1, 1, 12).setValues([['Virement joint', '', 500, 1, 'Divers', 'Virements internes', 'Foyer', '', '', '', 'Main', 'Joint']]);
+  const bud = b.getSheetByName('Budgets');
+  bud.getRange(1, 6).setValue('Compte'); bud.getRange(2, 6).setValue('Joint');
+  code.convertToAccounts();
+  code.prepareMonth('2026-12');
+  const rows = code.readMonth(b.getSheetByName('Décembre 2026')).rows;
+  const tr = rows.filter((r) => r.label === 'Virement joint');
+  assert.deepEqual(tr.map((r) => [r.account, r.debit, r.credit, r.forecast]), [['Main', 500, 0, true], ['Joint', 0, 500, true]]);
+  assert.equal(rows.find((r) => r.id === 'env:Alimentation|').account, 'Joint');
+  assert.equal(rows.find((r) => r.id === 'env:Transport|Carburant').account, 'Main');
+}
+{
+  // envelope ignores personal spending
+  const b = multiBook(), code = loadCode(b);
+  code.convertToAccounts();
+  code.prepareMonth('2026-11');
+  const before = env(b, 'Novembre 2026', 'Alimentation|').debit;
+  code.saveExpense({ date: '2026-11-06', amount: 30, cat: 'Alimentation', sub: 'Courses', label: 'Perso', who: ['Alex'], account: 'Own A' });
+  assert.equal(env(b, 'Novembre 2026', 'Alimentation|').debit, before);
+  code.saveExpense({ date: '2026-11-06', amount: 30, cat: 'Alimentation', sub: 'Courses', label: 'Joint', who: ['Foyer'], account: 'Joint' });
+  assert.equal(env(b, 'Novembre 2026', 'Alimentation|').debit, Math.round((before - 30) * 100) / 100);
 }
 
 console.log('sheets: all checks pass');
