@@ -22,6 +22,9 @@ var MONTHS_FR = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet
 var MONTH_HEAD = ['Date', 'CB / Chèque', 'Libellé', 'Crédit', 'Débit', 'Solde', '', 'Catégorie', 'Sous-catégorie', 'Pour', 'ID', 'Compte', 'Réf. banque'];
 var COL = { date: 1, means: 2, label: 3, credit: 4, debit: 5, balance: 6, ok: 7, cat: 8, sub: 9, who: 10, id: 11, account: 12, ref: 13 };
 var FIRST_ROW = 5, MIN_LAST_ROW = 100, WIDTH = 13;
+// With several accounts, a balance table sits on rows 1–4 (never shifted by an inserted operation): labels in N,
+// one column per account from O (up to Z), in "Comptes" order: name, report, today (dated rows), end of month.
+var TABLE_COL = 15, TABLE_WIDTH = 12;
 var TRASH = 'Corbeille', TRASH_HEAD = ['Supprimée le', 'Onglet'].concat(MONTH_HEAD);
 
 var DEFAULT_PEOPLE = ['Foyer'];
@@ -208,7 +211,8 @@ function onOpen() {
     .addItem('Créer les onglets manquants', 'setup')
     .addItem('Préparer le mois suivant', 'prepareNextMonth')
     .addItem('Configurer la banque', 'configureBank')
-    .addItem('Tester la banque', 'testBank');
+    .addItem('Tester la banque', 'testBank')
+    .addItem('Passer à plusieurs comptes', 'convertToAccounts');
   // Import.gs exists only while a one-off import of bank statements is pending.
   if (typeof importReleves === 'function') menu.addItem('Importer les relevés', 'importReleves');
   if (typeof importPlan === 'function') menu.addItem('Écrire le plan de budget', 'importPlan');
@@ -291,7 +295,18 @@ function contentLastRow(sh) {
 function readMonth(sh, ctx) {
   ctx = ctx || readContext(SpreadsheetApp.getActive());
   var last = contentLastRow(sh), rowsOut = [];
-  var month = { ym: tabYm(sh.getName()), tab: sh.getName(), opening: num(sh.getRange(1, COL.balance).getValue()), rows: rowsOut };
+  var month = { ym: tabYm(sh.getName()), tab: sh.getName(), opening: 0, openings: {}, rows: rowsOut };
+  if (isMulti(sh)) {
+    var t = sh.getRange(1, TABLE_COL, 2, TABLE_WIDTH).getValues(), foyer = {};
+    ctx.accounts.forEach(function (a) { foyer[a.name] = a.type === 'Foyer'; });
+    t[0].forEach(function (name, k) {
+      if (!str(name)) return;
+      month.openings[str(name)] = num(t[1][k]);
+      if (foyer[str(name)] !== false) month.opening += num(t[1][k]);
+    });
+  } else {
+    month.opening = month.openings[ctx.defaultAccount] = num(sh.getRange(1, COL.balance).getValue());
+  }
   if (last < FIRST_ROW) return month;
   var n = last - FIRST_ROW + 1;
   var values = sh.getRange(FIRST_ROW, 1, n, WIDTH).getValues();
@@ -454,6 +469,7 @@ function writeExpense(ss, e) {
   values[COL.who] = e.who.join(', ');
   values[COL.id] = id;
   var at = e.id ? findById(ss, e.id) : null;
+  if (isMulti(sh)) values[COL.account] = str(e.account) || (at ? str(at.sh.getRange(at.row, COL.account).getValue()) : '') || defaultAccount(ss);
   // Without a mention from the app, an edited line keeps how it was paid ("Chèque n° …", "Retrait …", an empty cell); card lines follow the date.
   var oldMeans = at ? str(at.sh.getRange(at.row, COL.means).getValue()) : '';
   if (at && typeof e.means !== 'string' && oldMeans.indexOf('CB') !== 0) values[COL.means] = oldMeans; // the app did not say: keep it
@@ -680,25 +696,125 @@ function removeRow(ss, at) {
 }
 
 // Rewrites the running balance down to the last used row (100 at least) and points the next month's report at it.
+// With several accounts, F is the balance of the row's own account and the balance table is laid again.
 function relayBalance(ss, sh) {
-  var last = Math.max(MIN_LAST_ROW, contentLastRow(sh)), formulas = [];
-  for (var r = FIRST_ROW; r <= last; r++) {
-    formulas.push(['=F' + (r === FIRST_ROW ? 1 : r - 1) + '+D' + r + '-E' + r]);
-  }
+  var last = Math.max(MIN_LAST_ROW, contentLastRow(sh)), formulas = [], multi = isMulti(sh);
+  for (var r = FIRST_ROW; r <= last; r++) formulas.push([balanceFormula(r, multi)]);
   sh.getRange(FIRST_ROW, COL.balance, formulas.length, 1).setFormulas(formulas);
-  var next = ss.getSheetByName(tabName(addMonths(tabYm(sh.getName()), 1)));
-  if (next) next.getRange(1, COL.balance).setFormula("='" + sh.getName() + "'!F" + last);
+  if (multi) layTable(ss, sh);
+  var next = multi ? null : ss.getSheetByName(tabName(addMonths(tabYm(sh.getName()), 1)));
+  var cell = next && reportCell(ss, next);
+  if (cell) cell.setFormula("='" + sh.getName() + "'!F" + last);
   return last;
 }
 
 function balanceOk(ss, sh) {
-  var last = Math.max(MIN_LAST_ROW, contentLastRow(sh));
+  var last = Math.max(MIN_LAST_ROW, contentLastRow(sh)), multi = isMulti(sh);
   var formulas = sh.getRange(FIRST_ROW, COL.balance, last - FIRST_ROW + 1, 1).getFormulas();
-  for (var r = FIRST_ROW; r <= last; r++) {
-    if (formulas[r - FIRST_ROW][0] !== '=F' + (r === FIRST_ROW ? 1 : r - 1) + '+D' + r + '-E' + r) return false;
+  for (var r = FIRST_ROW; r <= last; r++) if (formulas[r - FIRST_ROW][0] !== balanceFormula(r, multi)) return false;
+  if (multi) return tableAccounts(sh).join('|') === accountNames(ss).join('|');
+  var next = ss.getSheetByName(tabName(addMonths(tabYm(sh.getName()), 1))), cell = next && reportCell(ss, next);
+  return !cell || cell.getFormula() === "='" + sh.getName() + "'!F" + last;
+}
+
+// One account: report + credits − debits down to the row. Several: the same for the row's account only (L), from row 4
+// so that a row inserted at the top stays counted; a row without account shows nothing.
+function balanceFormula(r, multi) {
+  if (!multi) return '=F' + (r === FIRST_ROW ? 1 : r - 1) + '+D' + r + '-E' + r;
+  var sum = function (c) { return 'SUMIF($L$4:L' + r + ',L' + r + ',$' + c + '$4:' + c + r + ')'; };
+  return '=IF(L' + r + '="","",SUMIF($O$1:$Z$1,L' + r + ',$O$2:$Z$2)+' + sum('D') + '-' + sum('E') + ')';
+}
+
+function isMulti(sh) {
+  return str(sh.getRange(2, TABLE_COL - 1).getValue()) === 'Report';
+}
+function accountNames(ss) {
+  return readAccounts(ss).map(function (a) { return a.name; }).slice(0, TABLE_WIDTH); // ponytail: 12 accounts at most (columns O–Z)
+}
+function defaultAccount(ss) {
+  return accountNames(ss)[0] || '';
+}
+function tableAccounts(sh) {
+  return sh.getRange(1, TABLE_COL, 1, TABLE_WIDTH).getValues()[0].map(str).filter(String);
+}
+function letter(c) {
+  return String.fromCharCode(64 + c);
+}
+
+// Where a month's opening balance of the default account lives: F1, or its column of the balance table.
+function reportCell(ss, sh) {
+  if (!isMulti(sh)) return sh.getRange(1, COL.balance);
+  var k = tableAccounts(sh).indexOf(defaultAccount(ss));
+  return k < 0 ? null : sh.getRange(2, TABLE_COL + k);
+}
+
+// The balance table, one column per account of "Comptes". A report typed by hand is kept; an empty one links to the
+// previous month: its "Fin de mois" of the same account, or its last balance for the default account if it had one account.
+function layTable(ss, sh) {
+  var names = accountNames(ss), old = sh.getRange(1, TABLE_COL, 2, TABLE_WIDTH);
+  var oldNames = old.getValues()[0].map(str), oldValues = old.getValues()[1], oldFormulas = old.getFormulas()[1];
+  var prev = ss.getSheetByName(tabName(addMonths(tabYm(sh.getName()), -1)));
+  var grid = [['Compte'], ['Report'], ['Aujourd\'hui'], ['Fin de mois']];
+  for (var k = 0; k < TABLE_WIDTH; k++) {
+    var name = names[k] || '', L = letter(TABLE_COL + k), j = name ? oldNames.indexOf(name) : -1, report = '';
+    if (j === k && oldFormulas[j]) report = oldFormulas[j];
+    else if (j >= 0 && !oldFormulas[j] && oldValues[j] !== '') report = oldValues[j];
+    else if (name) report = openingFormula(ss, prev, name, L);
+    var sumIfs = function (c) { return 'SUMIFS($' + c + '$4:$' + c + ',$L$4:$L,' + L + '$1,$A$4:$A,"<>")'; };
+    var sumIf = function (c) { return 'SUMIF($L$4:$L,' + L + '$1,$' + c + '$4:$' + c + ')'; };
+    grid[0].push(name);
+    grid[1].push(report);
+    grid[2].push(name ? '=' + L + '2+' + sumIfs('D') + '-' + sumIfs('E') : '');
+    grid[3].push(name ? '=' + L + '2+' + sumIf('D') + '-' + sumIf('E') : '');
   }
-  var next = ss.getSheetByName(tabName(addMonths(tabYm(sh.getName()), 1)));
-  return !next || next.getRange(1, COL.balance).getFormula() === "='" + sh.getName() + "'!F" + last;
+  sh.getRange(1, TABLE_COL - 1, 4, TABLE_WIDTH + 1).setValues(grid);
+}
+function openingFormula(ss, prev, name, L) {
+  if (!prev) return 0;
+  var p = "'" + prev.getName() + "'!";
+  if (isMulti(prev)) return '=SUMIF(' + p + '$O$1:$Z$1,' + L + '$1,' + p + '$O$4:$Z$4)';
+  return name === defaultAccount(ss) ? '=' + p + 'F' + Math.max(MIN_LAST_ROW, contentLastRow(prev)) : 0;
+}
+
+// Content rows without account get the default one (rows typed by hand in a tab with several accounts).
+function fillAccounts(ss, sh, from, to) {
+  var def = defaultAccount(ss);
+  from = Math.max(from, FIRST_ROW); to = Math.min(to, contentLastRow(sh));
+  if (!def || to < from) return;
+  sh.getRange(from, 1, to - from + 1, WIDTH).getValues().forEach(function (v, i) {
+    var used = str(v[COL.label - 1]) || num(v[COL.credit - 1]) || num(v[COL.debit - 1]);
+    if (used && !str(v[COL.account - 1])) sh.getRange(from + i, COL.account).setValue(def);
+  });
+}
+
+// Menu: the current month tab and the later ones get the account column, per-account balances and the balance table.
+// Older tabs are not touched. Running it again changes nothing.
+function convertToAccounts() {
+  withLock(function () {
+    var ss = SpreadsheetApp.getActive(), names = accountNames(ss);
+    if (names.length < 2) throw new Error('Remplis d\'abord l\'onglet Comptes : au moins deux comptes, le compte par défaut en premier.');
+    var cats = sheet(ss, 'Catégories'), idx = headerIndex(cats);
+    if (!rows(ss, 'Catégories').some(function (r) { return str(r['Catégorie']) === 'Argent de poche'; })) {
+      var row = cats.getLastRow() + 1;
+      cats.getRange(row, idx['Catégorie'] + 1).setValue('Argent de poche');
+      cats.getRange(row, idx['Sous-catégorie'] + 1).setValue('Argent de poche');
+      if (idx['Emoji'] !== undefined) cats.getRange(row, idx['Emoji'] + 1).setValue('👛');
+    }
+    var rule = SpreadsheetApp.newDataValidation().requireValueInList(names, true).setAllowInvalid(false).build();
+    monthTabs(ss).filter(function (t) { return t.ym >= currentYm(); }).forEach(function (t) {
+      var sh = t.sh;
+      if (!isMulti(sh)) {
+        var prev = ss.getSheetByName(tabName(addMonths(t.ym, -1)));
+        sh.getRange(1, TABLE_COL - 1, 2, 2).setValues([['Compte', names[0]], ['Report', prev ? '' : num(sh.getRange(1, COL.balance).getValue())]]);
+        sh.getRange(1, 5, 1, 2).clearContent();
+        sh.getRange(3, COL.account, 1, 2).setValues([['Compte', 'Réf. banque']]);
+        sh.hideColumns(COL.ref);
+      }
+      fillAccounts(ss, sh, FIRST_ROW, contentLastRow(sh));
+      sh.getRange(FIRST_ROW, COL.account, sh.getMaxRows() - FIRST_ROW + 1, 1).setDataValidation(rule);
+      relayBalance(ss, sh);
+    });
+  });
 }
 
 function addMonths(ymStr, n) {
@@ -722,6 +838,7 @@ function ensureMonth(ss, ymStr) {
     sh = prev.copyTo(ss).setName(name);
     var last = Math.max(MIN_LAST_ROW, sh.getLastRow());
     sh.getRange(FIRST_ROW, 1, last - FIRST_ROW + 1, WIDTH).clearContent().setFontWeight('normal');
+    if (isMulti(sh)) sh.getRange(2, TABLE_COL, 1, TABLE_WIDTH).clearContent(); // the copied reports point a month too far back
     ss.setActiveSheet(sh);
     ss.moveActiveSheet(prev.getIndex() + 1);
   } else {
@@ -730,6 +847,7 @@ function ensureMonth(ss, ymStr) {
     sh.getRange(1, COL.balance).setValue(0);
     sh.getRange(3, 1, 1, WIDTH).setValues([MONTH_HEAD]);
     sh.hideColumns(COL.id);
+    sh.hideColumns(COL.ref);
   }
   writeForecasts(ss, sh, ymStr);
   relayBalance(ss, sh);
@@ -800,6 +918,7 @@ function refreshEnvelopes(ss) {
 function onEdit(e) {
   dropData();
   var sh = e.range.getSheet(), name = sh.getName();
+  if (tabYm(name) && isMulti(sh)) fillAccounts(SpreadsheetApp.getActive(), sh, e.range.getRow(), e.range.getRow() + e.range.getNumRows() - 1);
   var catCol = tabYm(name) ? COL.cat : name === 'Charges fixes' ? 5 : name === 'Budgets' ? 1 : 0;
   var first = tabYm(name) ? FIRST_ROW : 2;
   if (!catCol || e.range.getColumn() > catCol || e.range.getColumn() + e.range.getNumColumns() - 1 < catCol) return;

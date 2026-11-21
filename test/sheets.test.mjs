@@ -435,4 +435,83 @@ const withAccounts = (b) => { b.add('Comptes', [['Nom', 'Type', 'Personne', 'Ban
   assert.deepEqual(plain(loadCode(book()).getData(true).accounts), []);
 }
 
+// ---------------------------------------------------------------- several accounts, Task 3: per-account balances
+// October kept as a single account; November has a Joint row; Comptes lists Main (default), Joint, Own A.
+function multiBook() {
+  const b = withAccounts(book());
+  const oct = b.add('Octobre 2026', [[null, null, null, null, 'Report', 1000], [], HEAD, [], [d('2026-10-10'), null, 'Oct', null, 100, null, null, 'Divers', 'Imprévus', 'Foyer', 'o1']]);
+  for (let r = 5; r <= 100; r++) oct.getRange(r, 6).setFormula(r === 5 ? '=F1+D5-E5' : `=F${r - 1}+D${r}-E${r}`);
+  b.sheets.splice(b.sheets.indexOf(oct), 1); b.sheets.splice(b.sheets.indexOf(b.getSheetByName('Novembre 2026')), 0, oct);
+  b.getSheetByName('Novembre 2026').getRange(6, 12).setValue('Joint');
+  return b;
+}
+const at = (sh, r, c) => Math.round(sh.value(r, c) * 100) / 100;
+const snapshot = (sh) => JSON.stringify(sh.rows.map((row) => row.map((x) => [x.v instanceof Date ? +x.v : x.v, x.f])));
+{
+  // convert writes per-account balances
+  const b = multiBook(), code = loadCode(b), nov = b.getSheetByName('Novembre 2026'), oct = b.getSheetByName('Octobre 2026');
+  const octBefore = snapshot(oct);
+  code.convertToAccounts();
+  assert.equal(code.isMulti(nov), true);
+  assert.deepEqual([1, 2, 3, 4].map((r) => nov.value(r, 14)), ['Compte', 'Report', "Aujourd'hui", 'Fin de mois']);
+  assert.deepEqual([15, 16, 17].map((c) => nov.value(1, c)), ['Main', 'Joint', 'Own A']);
+  assert.equal(nov.peek(2, 15).f, "='Octobre 2026'!F100");
+  assert.equal(at(nov, 2, 15), 900);
+  assert.deepEqual([at(nov, 2, 16), at(nov, 2, 17)], [0, 0], 'a new account starts at 0');
+  assert.equal(at(nov, 5, 6), 909, 'Main: report + 9');
+  assert.equal(at(nov, 6, 6), -82.12, 'Joint: its own rows only');
+  assert.equal(nov.value(6, 12), 'Joint');
+  assert.equal(nov.value(5, 12), 'Main', 'rows without account get the default one');
+  assert.deepEqual([at(nov, 3, 15), at(nov, 3, 16)], [909, -82.12], 'today: dated rows');
+  assert.equal(at(nov, 4, 15), 909 - 346 - 300 + 2500, 'end of month: forecasts included');
+  assert.equal(nov.value(1, 6), '', 'E1/F1 no longer used');
+  assert.deepEqual([nov.value(3, 12), nov.value(3, 13)], ['Compte', 'Réf. banque']);
+  assert.ok(nov.getRange(50, 12).getDataValidation().list.includes('Joint'), 'account dropdown');
+  assert.ok(loadCode(b).getData(true).categories.some((c) => c.cat === 'Argent de poche' && c.sub === 'Argent de poche'));
+  assert.equal(snapshot(oct), octBefore, 'older tabs untouched');
+  const m = code.readMonth(nov);
+  assert.deepEqual(plain(m.openings), { Main: 900, Joint: 0, 'Own A': 0 });
+  assert.equal(m.opening, 900, 'household opening = Foyer accounts');
+  // convert twice changes nothing
+  const once = snapshot(nov);
+  code.convertToAccounts();
+  assert.equal(snapshot(nov), once);
+}
+{
+  // blank account shows no balance; onEdit fills default account
+  const b = multiBook(), code = loadCode(b), nov = b.getSheetByName('Novembre 2026');
+  code.convertToAccounts();
+  nov.getRange(7, 1, 1, 5).setValues([[d('2026-11-06'), '', 'À la main', '', 5]]);
+  assert.equal(nov.value(7, 6), '');
+  code.onEdit({ range: nov.getRange(7, 3) });
+  assert.equal(nov.value(7, 12), 'Main');
+  assert.equal(at(nov, 7, 6), 904);
+}
+{
+  // insert at top keeps balance
+  const b = multiBook(), code = loadCode(b), nov = b.getSheetByName('Novembre 2026');
+  code.convertToAccounts();
+  code.prepareMonth('2026-11'); // envelopes up to date first
+  const before = [15, 16, 17].map((c) => at(nov, 4, c));
+  code.saveExpense({ date: '2026-11-01', amount: 10, cat: 'Loisirs', sub: 'Sport', label: 'Premier', who: ['Foyer'] });
+  assert.equal(nov.value(5, 3), 'Premier', 'inserted at row 5');
+  assert.deepEqual([15, 16, 17].map((c) => at(nov, 4, c)), [before[0] - 10, before[1], before[2]]);
+  assert.equal(at(nov, 5, 6), 890);
+  assert.equal(at(nov, 6, 6), 899, 'the old first row still counts the new one above it');
+}
+{
+  // next month reports per account; a new account absent from November starts at 0
+  const b = multiBook(), code = loadCode(b), nov = b.getSheetByName('Novembre 2026');
+  code.convertToAccounts();
+  b.getSheetByName('Comptes').getRange(5, 1, 1, 2).setValues([['Own B', 'Perso']]);
+  code.prepareMonth('2026-12');
+  const dec = b.getSheetByName('Décembre 2026');
+  assert.equal(code.isMulti(dec), true);
+  assert.equal(dec.peek(2, 15).f, "=SUMIF('Novembre 2026'!$O$1:$Z$1,O$1,'Novembre 2026'!$O$4:$Z$4)");
+  assert.deepEqual([15, 16, 17].map((c) => at(dec, 2, c)), [15, 16, 17].map((c) => at(nov, 4, c)));
+  assert.equal(dec.value(1, 18), 'Own B');
+  assert.equal(at(dec, 2, 18), 0);
+  assert.equal(dec.value(1, 6), '');
+}
+
 console.log('sheets: all checks pass');

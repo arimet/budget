@@ -1,5 +1,6 @@
 // In-memory stand-in for the parts of SpreadsheetApp that Code.gs uses, so the month-tab logic runs under node.
-// Formulas understood: =F<r>+D<r>-E<r> and ='Tab'!F<r> (and plain numbers), enough for the running balance.
+// Formulas understood: + and -, numbers, "strings", cell and range references (A1, $A$1, 'Tab'!A1, $A$4:A9, $D$4:$D),
+// IF(a=b, x, y), SUMIF and SUMIFS (criterion "<>" = not empty): enough for the running balances and the balance table.
 const blank = () => ({ v: '', f: '', bold: false });
 
 export class Sheet {
@@ -24,15 +25,19 @@ export class Sheet {
   // Like Sheets, inserting or deleting a row shifts the row numbers in formulas that point below it.
   insertRowAfter(r) { this.rows.splice(r, 0, []); this.shiftRefs(r, +1); return this; }
   deleteRow(r) { this.rows.splice(r - 1, 1); this.shiftRefs(r, -1); return this; }
+  // A range whose last row is deleted shrinks; a single cell on the deleted row becomes #REF!, as in Sheets.
   shiftRefs(from, by) {
-    const fix = (f, local) => f.replace(/('([^']+)'!)?([A-K])(\d+)/g, (all, q, tab, col, row) => {
-      const mine = tab ? tab === this.name : local;
-      if (mine && by < 0 && +row === from) return '#REF!'; // reference to the deleted row, as Sheets does
-      return mine && +row > from ? `${q || ''}${col}${+row + by}` : all;
+    const fix = (f, local) => f.replace(REF, (all, q, tab, d1, c1, d2, r1, d3, c2, d4, r2) => {
+      if (!(tab ? tab === this.name : local)) return all;
+      const start = +r1 > from ? +r1 + by : +r1;
+      if (c2 === undefined) return by < 0 && +r1 === from ? '#REF!' : `${q || ''}${d1}${c1}${d2}${start}`;
+      const end = r2 === '' ? '' : +r2 > from || (by < 0 && +r2 === from) ? +r2 + by : +r2;
+      return `${q || ''}${d1}${c1}${d2}${start}:${d3}${c2}${d4}${end}`;
     });
     this.book.sheets.forEach((s) => s.rows.forEach((row) => row.forEach((x) => { if (x.f) x.f = fix(x.f, s === this); })));
   }
   hideColumns(c) { this.hidden.add(c); }
+  getMaxRows() { return Math.max(1000, this.rows.length); }
   setFrozenRows() {}
   copyTo(book) {
     const s = new Sheet(book, 'Copie de ' + this.name);
@@ -45,14 +50,65 @@ export class Sheet {
     const x = this.peek(r, c);
     if (!x.f) return x.v;
     if (x.f.includes('#REF!')) return '#REF!';
-    let m = x.f.match(/^=F(\d+)\+D(\d+)-E(\d+)$/);
-    if (m) return n(this.value(+m[1], 6)) + n(this.value(+m[2], 4)) - n(this.value(+m[3], 5));
-    m = x.f.match(/^='(.+)'!F(\d+)$/);
-    if (m) return this.book.getSheetByName(m[1]).value(+m[2], 6);
-    throw new Error('fake: unknown formula ' + x.f);
+    return evaluate(this, x.f.slice(1));
   }
 }
 const n = (v) => (v === '' ? 0 : Number(v));
+const REF = /('([^']+)'!)?(\$?)([A-Z]{1,2})(\$?)(\d+)(?::(\$?)([A-Z]{1,2})(\$?)(\d*))?/g;
+const colNum = (s) => [...s].reduce((k, ch) => k * 26 + ch.charCodeAt(0) - 64, 0);
+
+// A small recursive-descent reader for the formula shapes listed at the top.
+function evaluate(sheet, src) {
+  let i = 0;
+  const fail = () => { throw new Error('fake: unknown formula =' + src); };
+  const val = (x) => (x && x.cell ? x.sh.value(x.r, x.c) : x);
+  const ref = () => {
+    const m = src.slice(i).match(new RegExp('^' + REF.source));
+    if (!m) return null;
+    i += m[0].length;
+    const sh = m[2] ? sheet.book.getSheetByName(m[2]) : sheet;
+    if (m[8] === undefined) return { cell: true, sh, r: +m[6], c: colNum(m[4]) };
+    return { sh, r1: +m[6], c1: colNum(m[4]), r2: m[10] ? +m[10] : Math.max(sh.rows.length, +m[6]), c2: colNum(m[8]) };
+  };
+  const sumIfs = (sum, pairs) => {
+    let s = 0;
+    for (let r = 0; r <= sum.r2 - sum.r1; r++) for (let c = 0; c <= sum.c2 - sum.c1; c++) {
+      const ok = pairs.every(([rg, crit]) => { const v = rg.sh.value(rg.r1 + r, rg.c1 + c); return crit === '<>' ? v !== '' : String(v) === String(crit); });
+      if (ok) s += n(sum.sh.value(sum.r1 + r, sum.c1 + c));
+    }
+    return s;
+  };
+  const call = (name, a) => {
+    if (name === 'IF') return val(a[0]) ? val(a[1]) : val(a[2]);
+    if (name === 'SUMIF') return sumIfs(a[2], [[a[0], val(a[1])]]);
+    if (name === 'SUMIFS') { const p = []; for (let k = 1; k < a.length; k += 2) p.push([a[k], val(a[k + 1])]); return sumIfs(a[0], p); }
+    return fail();
+  };
+  const primary = () => {
+    if (src[i] === '"') { const j = src.indexOf('"', i + 1); const s = src.slice(i + 1, j); i = j + 1; return s; }
+    if (src[i] === '-') { i++; return -n(val(primary())); }
+    let m = src.slice(i).match(/^\d+(\.\d+)?/);
+    if (m) { i += m[0].length; return +m[0]; }
+    m = src.slice(i).match(/^([A-Z]+)\(/);
+    if (m) {
+      i += m[0].length;
+      const args = [];
+      while (src[i] !== ')') { args.push(cmp()); if (src[i] === ',') i++; else if (src[i] !== ')') fail(); }
+      i++;
+      return call(m[1], args);
+    }
+    return ref() || fail();
+  };
+  const expr = () => {
+    let v = primary();
+    while (src[i] === '+' || src[i] === '-') { const sign = src[i++] === '+' ? 1 : -1; v = n(val(v)) + sign * n(val(primary())); }
+    return v;
+  };
+  const cmp = () => { const a = expr(); if (src[i] !== '=') return a; i++; return String(val(a)) === String(val(expr())); };
+  const out = val(cmp());
+  if (i !== src.length) fail();
+  return out;
+}
 
 class Range {
   constructor(sh, r, c, nr, nc) { Object.assign(this, { sh, r, c, nr, nc }); }
