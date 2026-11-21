@@ -1065,9 +1065,62 @@ function configureBank() {
   ui.alert('C\'est prêt : connecte la banque depuis l\'appli (écran Mois, en bas).');
 }
 
+// `until`: the latest end of access among the sign-ins (the app offers to fetch while one is live); `sessions`: each one's.
 function bankInfo() {
-  var p = props();
-  return { configured: !!(p.getProperty('EB_APP') && p.getProperty('EB_KEY')), until: p.getProperty('EB_UNTIL') || '', calls: bankCalls().length };
+  var p = props(), list = bankSessions();
+  return { configured: !!(p.getProperty('EB_APP') && p.getProperty('EB_KEY')), calls: bankCalls().length,
+    until: list.reduce(function (m, s) { return s.until > m ? s.until : m; }, ''),
+    sessions: list.map(function (s) { return { bank: s.bank, label: BANKS[s.bank].label, until: s.until }; }) };
+}
+
+// One session per sign-in at a bank (a bank, a person): EB_SESSIONS = [{ id, bank, until, accounts: [{ uid, iban }] }],
+// iban = its last 4 digits, which match the "Comptes" tab. Before several banks, one La Banque Postale session was kept
+// as EB_ACCOUNTS (uids) + EB_UNTIL: it is read as such, its accounts going to the default account.
+function bankSessions() {
+  var list = readJson('EB_SESSIONS', null);
+  if (list) return list;
+  var uids = readJson('EB_ACCOUNTS', []);
+  return uids.length ? [{ id: '', bank: 'poste', until: props().getProperty('EB_UNTIL') || '', accounts: uids.map(function (u) { return { uid: u, iban: '' }; }) }] : [];
+}
+function saveSessions(list) {
+  props().setProperty('EB_SESSIONS', JSON.stringify(list));
+}
+function last4(iban) {
+  var d = str(iban).replace(/\D/g, '');
+  return d ? ('0000' + d).slice(-4) : '';
+}
+// A new sign-in replaces the same bank's older session over the same accounts (a renewal), and the old single session.
+function storeSession(ss, session) {
+  var ibans = session.accounts.map(function (a) { return a.iban; });
+  var list = bankSessions().filter(function (o) {
+    if (o.bank !== session.bank) return true;
+    if (!o.id) return false;
+    return !(ibans.length && o.accounts.length && o.accounts.every(function (a) { return ibans.indexOf(a.iban) >= 0; }));
+  });
+  saveSessions(list.concat([session]));
+  addUnknownAccounts(ss, session);
+}
+// An account found at the bank that the "Comptes" tab does not know is added there, to be named ("À régler").
+function addUnknownAccounts(ss, session) {
+  var tab = ss.getSheetByName('Comptes');
+  if (!tab) return;
+  var known = readAccounts(ss).map(function (a) { return a.iban; }), idx = headerIndex(tab), label = BANKS[session.bank].label;
+  session.accounts.forEach(function (a) {
+    if (!a.iban || known.indexOf(a.iban) >= 0) return;
+    var row = tab.getLastRow() + 1, cells = { 'Nom': label + ' ••' + a.iban, 'Type': 'À régler', 'Banque': label, 'IBAN': a.iban };
+    Object.keys(cells).forEach(function (h) { if (idx[h] !== undefined) tab.getRange(row, idx[h] + 1).setValue(cells[h]); });
+    known.push(a.iban);
+  });
+}
+// Current accounts of a session, asked again (they can show up late, and their uid can change).
+function refreshSession(ss, s) {
+  var r = ebFetch('get', '/sessions/' + encodeURIComponent(s.id)), out = [];
+  (r.accounts || []).forEach(function (uid) {
+    var d = ebFetch('get', '/accounts/' + encodeURIComponent(uid) + '/details');
+    if (!d.cash_account_type || d.cash_account_type === 'CACC') out.push({ uid: uid, iban: last4(d.account_id && d.account_id.iban) });
+  });
+  s.accounts = out;
+  addUnknownAccounts(ss, s);
 }
 
 // The bank allows about 4 reads a day without the account holder signing in: the app's own reads of the last 24 h are
@@ -1075,7 +1128,7 @@ function bankInfo() {
 // From the Sheets menu: which calls the bank accepts. Balances take no parameter, so if they pass and the
 // transactions fail, the transactions request is the problem; if both fail, it is the consent or the bank. 2 reads.
 function testBank() {
-  var uids = readJson('EB_ACCOUNTS', []), lines = [], from = currentYm() + '-01', to = Utilities.formatDate(now(), 'Europe/Paris', 'yyyy-MM-dd');
+  var uids = bankSessions().map(function (s) { return (s.accounts[0] || {}).uid; }).filter(String), lines = [], from = currentYm() + '-01', to = Utilities.formatDate(now(), 'Europe/Paris', 'yyyy-MM-dd');
   var tryIt = function (name, path) {
     try { noteBankCall(); var r = ebFetch('get', path); lines.push('✅ ' + name + ' : ' + JSON.stringify(r).slice(0, 160)); }
     catch (e) { lines.push('❌ ' + name + ' : ' + (CacheService.getScriptCache().get('EB_LAST_ERROR') || e.message)); }
@@ -1088,11 +1141,11 @@ function testBank() {
         psu_types: b.psu_types, auth: (b.auth_methods || []).map(function (m) { return m.name + '/' + m.psu_type; }) }));
     } catch (e) { lines.push('❌ ' + e.message); }
   });
-  uids.slice(0, 1).forEach(function (uid) {
+  uids.forEach(function (uid) {
     tryIt('Soldes', '/accounts/' + encodeURIComponent(uid) + '/balances');
     tryIt('Opérations du ' + from + ' au ' + to, '/accounts/' + encodeURIComponent(uid) + '/transactions?date_from=' + from + '&date_to=' + to);
   });
-  SpreadsheetApp.getUi().alert('Test de la banque', lines.join('\n\n') + '\n\nComptes connectés : ' + uids.length + ' · accès jusqu\'au ' + (props().getProperty('EB_UNTIL') || '?'),
+  SpreadsheetApp.getUi().alert('Test de la banque', lines.join('\n\n') + '\n\nConnexions : ' + bankSessions().map(function (s) { return BANKS[s.bank].label + ' (' + s.accounts.length + ' compte' + (s.accounts.length > 1 ? 's' : '') + ', jusqu\'au ' + s.until.slice(0, 10) + ')'; }).join(', '),
     SpreadsheetApp.getUi().ButtonSet.OK);
 }
 
@@ -1117,7 +1170,11 @@ function ebFetch(method, path, payload) {
   var res = UrlFetchApp.fetch(EB_API + path, opts), out = {};
   try { out = JSON.parse(res.getContentText()); } catch (e) { /* not JSON */ }
   if (res.getResponseCode() >= 300) CacheService.getScriptCache().put('EB_LAST_ERROR', res.getResponseCode() + ' ' + res.getContentText().slice(0, 600), 3600);
-  if (res.getResponseCode() >= 300) throw new Error('Banque : ' + (out.message || out.error || 'erreur ' + res.getResponseCode()) + (out.detail ? ' (' + JSON.stringify(out.detail) + ')' : ''));
+  if (res.getResponseCode() >= 300) {
+    var err = new Error('Banque : ' + (out.message || out.error || 'erreur ' + res.getResponseCode()) + (out.detail ? ' (' + JSON.stringify(out.detail) + ')' : ''));
+    err.code = res.getResponseCode();
+    throw err;
+  }
   return out;
 }
 // The banks the app connects to, as Enable Banking names them, with how long their consent can last.
@@ -1129,11 +1186,12 @@ function aspspFor(key) {
 }
 function lbp() { return aspspFor('poste'); }
 
-// Starts the bank's sign-in: the app opens the returned URL; the bank comes back to doGet.
-function bankConnect() {
+// Starts a sign-in at a bank ('poste' or 'bourso'): the app opens the returned URL; the bank comes back to doGet.
+function bankConnect(key) {
   if (!bankInfo().configured) throw new Error('Banque pas encore configurée : menu Budget → Configurer la banque, dans le Sheets.');
-  var bank = lbp(), state = Utilities.getUuid(), secs = Math.min(bank.maximum_consent_validity || 7776000, 15552000);
-  CacheService.getScriptCache().put('EB_STATE', state, 1800);
+  key = BANKS[key] ? key : 'poste';
+  var bank = aspspFor(key), state = Utilities.getUuid(), secs = Math.min(bank.maximum_consent_validity || 7776000, 15552000);
+  CacheService.getScriptCache().put('EB_STATE', JSON.stringify({ state: state, bank: key }), 1800);
   var res = ebFetch('post', '/auth', { access: { valid_until: new Date(nowMs() + secs * 1000).toISOString() }, aspsp: { name: bank.name, country: 'FR' },
     state: state, redirect_url: WEB_APP_URL, psu_type: 'personal' });
   return { url: res.url };
@@ -1144,15 +1202,17 @@ function doGet(e) {
   var p = (e && e.parameter) || {}, msg;
   try {
     if (!p.code) throw new Error(p.error_description || p.error || 'rien à faire ici');
-    var state = CacheService.getScriptCache().get('EB_STATE');
-    if (!state || state !== p.state) throw new Error('le lien a expiré, relance « Connecter la banque » depuis l\'appli');
+    var saved = null;
+    try { saved = JSON.parse(CacheService.getScriptCache().get('EB_STATE') || 'null'); } catch (err) { /* an old plain state */ }
+    if (!saved || saved.state !== p.state) throw new Error('le lien a expiré, relance « Connecter une banque » depuis l\'appli');
     CacheService.getScriptCache().remove('EB_STATE');
-    var s = ebFetch('post', '/sessions', { code: p.code });
-    var current = s.accounts.filter(function (a) { return a.cash_account_type === 'CACC'; });
-    props().setProperty('EB_ACCOUNTS', JSON.stringify((current.length ? current : s.accounts).map(function (a) { return a.uid; })));
-    props().setProperty('EB_UNTIL', s.access.valid_until);
+    var s = ebFetch('post', '/sessions', { code: p.code }), all = s.accounts || [];
+    var current = all.filter(function (a) { return a.cash_account_type === 'CACC'; });
+    storeSession(SpreadsheetApp.getActive(), { id: s.session_id, bank: saved.bank, until: s.access.valid_until,
+      accounts: (current.length ? current : all).map(function (a) { return { uid: a.uid, iban: last4(a.account_id && a.account_id.iban) }; }) });
     dropData();
-    msg = 'Banque connectée jusqu\'au ' + Utilities.formatDate(new Date(s.access.valid_until), 'Europe/Paris', 'dd/MM/yyyy') + '. Tu peux revenir dans l\'appli Budget.';
+    msg = BANKS[saved.bank].label + ' : banque connectée jusqu\'au ' + Utilities.formatDate(new Date(s.access.valid_until), 'Europe/Paris', 'dd/MM/yyyy') + '.' +
+      (all.length ? '' : ' Les comptes ne sont pas encore visibles : ils seront cherchés à la prochaine récupération.') + ' Tu peux revenir dans l\'appli Budget.';
   } catch (err) {
     msg = 'Connexion à la banque impossible : ' + err.message + '.';
   }
@@ -1162,26 +1222,59 @@ function doGet(e) {
     .setTitle('Budget du foyer').addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
-// Booked and pending lines of the connected accounts from `from` to `to` (yyyy-mm-dd), as the bank sends them.
-// La Banque Postale answers "Error interacting with ASPSP" to some date ranges: on that error, the bank's own default
-// range is asked once (the app keeps only the month it shows). Each call counts in the bank's limit of 4 a day.
+// Booked and pending lines of every connected account from `from` to `to` (yyyy-mm-dd), as the banks send them, each with
+// its account (from "Comptes", by IBAN) and the bank's reference. An account seen in two sessions (a joint account) is read
+// once; an account in error is reported in `errors` and the others still come. La Banque Postale answers "Error interacting
+// with ASPSP" to some date ranges: on that error, the bank's own default range is asked once (the app keeps only the month
+// it shows). Each call counts in the bank's limit of 4 a day.
 function bankTransactions(from, to) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || (to && !/^\d{4}-\d{2}-\d{2}$/.test(to))) throw new Error('Date invalide.');
-  var uids = readJson('EB_ACCOUNTS', []), until = props().getProperty('EB_UNTIL') || '';
-  if (!uids.length) throw new Error('Banque pas encore connectée.');
-  if (until < new Date(nowMs()).toISOString()) throw new Error('L\'accès à la banque a expiré : reconnecte-la.');
-  var out = [];
-  uids.forEach(function (uid) {
-    var list;
-    try { list = accountTransactions(uid, 'date_from=' + from + (to ? '&date_to=' + to : '')); }
-    catch (e) { if (!/ASPSP/.test(e.message)) throw e; list = accountTransactions(uid, ''); }
-    list.forEach(function (t) {
-      out.push({ status: t.status, credit_debit_indicator: t.credit_debit_indicator, transaction_amount: t.transaction_amount,
-        booking_date: t.booking_date, value_date: t.value_date, transaction_date: t.transaction_date, remittance_information: t.remittance_information,
-        creditor: t.creditor && { name: t.creditor.name }, debtor: t.debtor && { name: t.debtor.name } });
+  var list = bankSessions(), nowIso = new Date(nowMs()).toISOString();
+  if (!list.length) throw new Error('Banque pas encore connectée.');
+  var live = list.filter(function (s) { return s.until >= nowIso; });
+  if (!live.length) throw new Error('L\'accès à la banque a expiré : reconnecte-la.');
+  var ss = SpreadsheetApp.getActive(), accounts = readAccounts(ss), byIban = {}, before = JSON.stringify(list);
+  accounts.forEach(function (a) { if (a.iban) byIban[a.iban] = a; });
+  var out = [], errors = [], seen = {}, query = 'date_from=' + from + (to ? '&date_to=' + to : '');
+  live.forEach(function (s) {
+    try { if (!s.accounts.length && s.id) refreshSession(ss, s); }
+    catch (e) { errors.push({ account: BANKS[s.bank].label, message: e.message }); return; }
+    s.accounts.slice().forEach(function (a) {
+      if (a.iban && seen[a.iban]) return;
+      if (a.iban) seen[a.iban] = true;
+      var acc = a.iban ? byIban[a.iban] : accounts[0];
+      if (acc && acc.type === 'À régler') return;
+      var name = acc ? acc.name : '';
+      if (accounts.length && !acc) { errors.push({ account: BANKS[s.bank].label + ' ••' + a.iban, message: 'compte absent de l\'onglet Comptes' }); return; }
+      var lines;
+      try { lines = accountLines(ss, s, a, query); }
+      catch (e) { errors.push({ account: name || BANKS[s.bank].label, message: e.message }); return; }
+      lines.forEach(function (t) {
+        out.push({ status: t.status, credit_debit_indicator: t.credit_debit_indicator, transaction_amount: t.transaction_amount,
+          booking_date: t.booking_date, value_date: t.value_date, transaction_date: t.transaction_date, remittance_information: t.remittance_information,
+          creditor: t.creditor && { name: t.creditor.name }, debtor: t.debtor && { name: t.debtor.name },
+          account: name, ref: str(t.entry_reference || t.transaction_id) });
+      });
     });
   });
-  return { transactions: out, calls: bankCalls().length };
+  if (JSON.stringify(list) !== before) saveSessions(list);
+  return { transactions: out, errors: errors, calls: bankCalls().length };
+}
+// One account's lines; a uid the bank no longer knows (404) is looked up again by IBAN in its session.
+function accountLines(ss, s, a, query) {
+  var get = function () {
+    try { return accountTransactions(a.uid, query); }
+    catch (e) { if (!/ASPSP/.test(e.message)) throw e; return accountTransactions(a.uid, ''); }
+  };
+  try { return get(); }
+  catch (e) {
+    if (e.code !== 404 || !s.id || !a.iban) throw e;
+    refreshSession(ss, s);
+    var again = s.accounts.filter(function (x) { return x.iban === a.iban; })[0];
+    if (!again) throw e;
+    a.uid = again.uid;
+    return get();
+  }
 }
 function accountTransactions(uid, query) {
   var all = [], key = '';

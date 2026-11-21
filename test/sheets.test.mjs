@@ -563,4 +563,92 @@ const snapshot = (sh) => JSON.stringify(sh.rows.map((row) => row.map((x) => [x.v
   assert.equal(env(b, 'Novembre 2026', 'Alimentation|').debit, Math.round((before - 30) * 100) / 100);
 }
 
+// ---------------------------------------------------------------- several accounts, Task 7: several bank sessions
+// A fake Enable Banking: sessions handed out in order at sign-in, accounts by uid, transactions by uid (a number = HTTP error).
+function bankBook(withComptes = true) {
+  const b = withComptes ? withAccounts(book()) : book(), code = loadCode(b);
+  code.props().setProperty('EB_APP', 'app'); code.props().setProperty('EB_KEY', 'key');
+  const srv = { next: [], live: {}, iban: {}, tx: {}, calls: [] };
+  const ok = (body) => ({ code: 200, body });
+  b.eb = (method, path, payload) => {
+    srv.calls.push(method + ' ' + path);
+    let m;
+    if (path.startsWith('/aspsps')) return ok({ aspsps: [{ name: 'La Banque Postale' }, { name: 'BoursoBank' }] });
+    if (path === '/auth') { srv.state = payload.state; srv.aspsp = payload.aspsp.name; return ok({ url: 'https://bank.example/' }); }
+    if (path === '/sessions') {
+      const s = srv.next.shift();
+      srv.live[s.id] = s.later || s.accounts;
+      return ok({ session_id: s.id, access: { valid_until: '2027-02-01T00:00:00.000Z' },
+        accounts: s.accounts.map((uid) => ({ uid, account_id: { iban: srv.iban[uid] }, cash_account_type: 'CACC' })) });
+    }
+    if ((m = path.match(/^\/sessions\/(.+)$/))) return ok({ accounts: srv.live[m[1]] });
+    if ((m = path.match(/^\/accounts\/([^/]+)\/details$/))) return ok({ account_id: { iban: srv.iban[m[1]] }, cash_account_type: 'CACC' });
+    if ((m = path.match(/^\/accounts\/([^/]+)\/transactions/))) {
+      const t = srv.tx[m[1]];
+      if (t === undefined) return { code: 404, body: { message: 'Account not found' } };
+      return typeof t === 'number' ? { code: t, body: { message: 'Bank down' } } : ok({ transactions: t });
+    }
+    return { code: 404, body: {} };
+  };
+  const connect = (bank, session) => { srv.next.push(session); code.bankConnect(bank); return code.doGet({ parameter: { code: 'c', state: srv.state } }).html; };
+  const tx = (ref, amount) => ({ entry_reference: ref, status: 'BOOK', credit_debit_indicator: 'DBIT', transaction_amount: { amount: String(amount), currency: 'EUR' },
+    booking_date: '2026-11-03', remittance_information: ['CB SHOP ' + ref] });
+  return { b, code, srv, connect, tx };
+}
+const fetchNov = (code) => code.bankTransactions('2026-11-01', '2026-11-07');
+{
+  // two sessions merge; joint once; unknown account appended as À régler
+  const { b, code, srv, connect, tx } = bankBook();
+  Object.assign(srv.iban, { m1: 'FR7600000000000000000001234', j1: 'FR760000000000000000000042', a1: 'FR760000000000000000009876', j2: 'FR760000000000000000000042', x2: 'FR760000000000000000005555' });
+  Object.assign(srv.tx, { m1: [tx('p-1', 10)], j1: [tx('j-1', 20)], a1: [tx('a-1', 30)], j2: [tx('j-1', 20)], x2: [tx('x-1', 40)] });
+  assert.match(connect('poste', { id: 's1', accounts: ['m1'] }), /banque connectée/i);
+  assert.equal(srv.aspsp, 'La Banque Postale');
+  connect('bourso', { id: 's2', accounts: ['j1', 'a1'] });
+  assert.equal(srv.aspsp, 'BoursoBank');
+  connect('bourso', { id: 's3', accounts: ['j2', 'x2'] });
+  const comptes = code.getData(true).accounts;
+  assert.deepEqual(plain(comptes[3]), { name: 'BoursoBank ••5555', type: 'À régler', person: '', bank: 'BoursoBank', iban: '5555' });
+  const r = fetchNov(code);
+  assert.deepEqual(r.transactions.map((t) => [t.account, t.ref]), [['Main', 'p-1'], ['Joint', 'j-1'], ['Own A', 'a-1']]);
+  assert.ok(!srv.calls.some((c) => c.includes('/accounts/j2/transactions')), 'joint fetched once');
+  assert.ok(!srv.calls.some((c) => c.includes('/accounts/x2/transactions')), 'À régler skipped');
+  assert.deepEqual(plain(r.errors), []);
+  assert.deepEqual(code.bankInfo().sessions.map((s) => s.bank), ['poste', 'bourso', 'bourso']);
+  // renewing the same person's sign-in replaces their session
+  connect('poste', { id: 's4', accounts: ['m1'] });
+  assert.deepEqual(code.bankInfo().sessions.map((s) => s.bank), ['bourso', 'bourso', 'poste']);
+}
+{
+  // one account fails, others import
+  const { code, srv, connect, tx } = bankBook();
+  Object.assign(srv.iban, { j1: 'FR760000000000000000000042', a1: 'FR760000000000000000009876' });
+  Object.assign(srv.tx, { j1: [tx('j-1', 20)], a1: 500 });
+  connect('bourso', { id: 's2', accounts: ['j1', 'a1'] });
+  const r = fetchNov(code);
+  assert.deepEqual(r.transactions.map((t) => t.account), ['Joint']);
+  assert.deepEqual(r.errors.map((e) => e.account), ['Own A']);
+  assert.match(r.errors[0].message, /Bank down/);
+}
+{
+  // late accounts refreshed; uid changed found by IBAN
+  const { code, srv, connect, tx } = bankBook();
+  Object.assign(srv.iban, { j1: 'FR760000000000000000000042', j9: 'FR760000000000000000000042' });
+  Object.assign(srv.tx, { j1: [tx('j-1', 20)], j9: [tx('j-9', 25)] });
+  assert.match(connect('bourso', { id: 's2', accounts: [], later: ['j1'] }), /banque connectée/i);
+  assert.deepEqual(fetchNov(code).transactions.map((t) => t.ref), ['j-1'], 'accounts that came late are found');
+  srv.live.s2 = ['j9']; delete srv.tx.j1; // the bank gave the account a new uid
+  assert.deepEqual(fetchNov(code).transactions.map((t) => [t.account, t.ref]), [['Joint', 'j-9']]);
+  assert.ok(JSON.parse(code.props().getProperty('EB_SESSIONS'))[0].accounts.some((a) => a.uid === 'j9'), 'new uid kept');
+}
+{
+  // legacy session: EB_ACCOUNTS + EB_UNTIL from before several banks, read as the default account
+  for (const withComptes of [true, false]) {
+    const { code, srv, tx } = bankBook(withComptes);
+    code.props().setProperty('EB_ACCOUNTS', JSON.stringify(['u1'])); code.props().setProperty('EB_UNTIL', '2027-01-01T00:00:00.000Z');
+    srv.tx.u1 = [tx('u-1', 5)];
+    assert.deepEqual(fetchNov(code).transactions.map((t) => t.account), [withComptes ? 'Main' : '']);
+    assert.equal(code.bankInfo().until, '2027-01-01T00:00:00.000Z');
+  }
+}
+
 console.log('sheets: all checks pass');

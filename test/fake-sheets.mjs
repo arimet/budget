@@ -187,6 +187,7 @@ export function loadCodeFrom(src, book, today) {
     },
     PropertiesService: { getScriptProperties: () => ({
       getProperty: (k) => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = String(v); }, deleteProperty: (k) => { delete props[k]; } }) },
+    HtmlService: { createHtmlOutput: (html) => ({ html, setTitle() { return this; }, addMetaTag() { return this; } }) },
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: (t) => ({ text: t, setMimeType() { return this; } }) },
     // Google's tokeninfo endpoint: the test registers which ID tokens exist (book.idTokens) and what they say.
     // Enable Banking: a test sets book.eb = (method, path, payload) => ({ code, body }).
