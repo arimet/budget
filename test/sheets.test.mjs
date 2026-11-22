@@ -460,6 +460,10 @@ const snapshot = (sh) => JSON.stringify(sh.rows.map((row) => row.map((x) => [x.v
   code.convertToAccounts();
   assert.equal(at(dec, 2, 15), at(nov, 4, 15), 'December starts where November ends');
   assert.equal(typeof dec.value(4, 16), 'number');
+  // Sheets may keep only the error text, without the formula: it is not a report typed by hand.
+  [15, 16].forEach((c) => dec.getRange(2, c).setValue('#ERROR!'));
+  code.convertToAccounts();
+  assert.equal(at(dec, 2, 15), at(nov, 4, 15), 'an error left in the report is replaced by the link to November');
 }
 {
   // convert writes per-account balances

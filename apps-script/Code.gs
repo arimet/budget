@@ -782,7 +782,7 @@ function layTable(ss, sh) {
   for (var k = 0; k < TABLE_WIDTH; k++) {
     var name = names[k] || '', L = letter(TABLE_COL + k), j = name ? oldNames.indexOf(name) : -1, report = '';
     if (j === k && oldFormulas[j]) report = oldFormulas[j];
-    else if (j >= 0 && !oldFormulas[j] && oldValues[j] !== '') report = oldValues[j];
+    else if (j >= 0 && !oldFormulas[j] && typeof oldValues[j] === 'number') report = oldValues[j]; // not an error text
     else if (name) report = openingFormula(ss, prev, name, L);
     var sumIfs = function (c) { return 'SUMIFS($' + c + '$4:$' + c + ',$L$4:$L,' + L + '$1,$A$4:$A,"<>")'; };
     var sumIf = function (c) { return 'SUMIF($L$4:$L,' + L + '$1,$' + c + '$4:$' + c + ')'; };
