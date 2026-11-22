@@ -50,8 +50,8 @@ export class Sheet {
     const x = this.peek(r, c);
     if (!x.f) return x.v;
     if (x.f.includes('#REF!')) return '#REF!';
-    // Like a Sheets set to a French locale: a formula written as a value is read with ';' separators, so a ',' breaks it.
-    if (x.local && x.f.includes(',')) return '#ERROR!';
+    // A Sheets set to a French locale (book.semicolons) reads script formulas with ';' separators: a ',' breaks them.
+    if (this.book.semicolons) return x.f.includes(',') ? '#ERROR!' : evaluate(this, x.f.slice(1).replace(/;/g, ','));
     return evaluate(this, x.f.slice(1));
   }
 }
@@ -129,11 +129,10 @@ class Range {
   getFormulas() { return this.each((r, c) => this.sh.peek(r, c).f); }
   getFormula() { return this.getFormulas()[0][0]; }
   getFontWeights() { return this.each((r, c) => (this.sh.peek(r, c).bold ? 'bold' : 'normal')); }
-  // setValues/setValue read a formula in the spreadsheet's locale; setFormula/setFormulas always in English.
-  setValues(vals, english = false) { this.each((r, c, i, j) => { const x = this.sh.cell(r, c); const v = vals[i][j]; if (typeof v === 'string' && v.startsWith('=')) { x.f = v; x.v = ''; x.local = !english; } else { x.v = v; x.f = ''; } }); return this; }
+  setValues(vals) { this.each((r, c, i, j) => { const x = this.sh.cell(r, c); const v = vals[i][j]; if (typeof v === 'string' && v.startsWith('=')) { x.f = v; x.v = ''; } else { x.v = v; x.f = ''; } }); return this; }
   setValue(v) { return this.setValues([[v]]); }
-  setFormula(f) { return this.setValues([[f]], true); }
-  setFormulas(fs) { return this.setValues(fs, true); }
+  setFormula(f) { return this.setValues([[f]]); }
+  setFormulas(fs) { return this.setValues(fs); }
   setFontWeight(w) { this.each((r, c) => { this.sh.cell(r, c).bold = w === 'bold'; }); return this; }
   setFontWeights(ws) { this.each((r, c, i, j) => { this.sh.cell(r, c).bold = ws[i][j] === 'bold'; }); return this; }
   clearContent() { this.each((r, c) => { const x = this.sh.cell(r, c); x.v = ''; x.f = ''; }); return this; }

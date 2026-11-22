@@ -722,7 +722,7 @@ function removeRow(ss, at) {
 function relayBalance(ss, sh) {
   var last = Math.max(MIN_LAST_ROW, contentLastRow(sh)), formulas = [], multi = isMulti(sh);
   if (multi) fillAccounts(ss, sh, FIRST_ROW, last); // a restored or hand-typed row without account is the default one's
-  for (var r = FIRST_ROW; r <= last; r++) formulas.push([balanceFormula(r, multi)]);
+  for (var r = FIRST_ROW; r <= last; r++) formulas.push([localized(sh.getRange(r, COL.balance), balanceFormula(r, multi))]);
   sh.getRange(FIRST_ROW, COL.balance, formulas.length, 1).setFormulas(formulas);
   if (multi) layTable(ss, sh);
   var next = multi ? null : ss.getSheetByName(tabName(addMonths(tabYm(sh.getName()), 1)));
@@ -734,10 +734,26 @@ function relayBalance(ss, sh) {
 function balanceOk(ss, sh) {
   var last = Math.max(MIN_LAST_ROW, contentLastRow(sh)), multi = isMulti(sh);
   var formulas = sh.getRange(FIRST_ROW, COL.balance, last - FIRST_ROW + 1, 1).getFormulas();
-  for (var r = FIRST_ROW; r <= last; r++) if (formulas[r - FIRST_ROW][0] !== balanceFormula(r, multi)) return false;
+  for (var r = FIRST_ROW; r <= last; r++) if (english(formulas[r - FIRST_ROW][0]) !== balanceFormula(r, multi)) return false;
   if (multi) return tableAccounts(sh).join('|') === accountNames(ss).join('|');
   var next = ss.getSheetByName(tabName(addMonths(tabYm(sh.getName()), 1))), cell = next && reportCell(ss, next);
   return !cell || cell.getFormula() === "='" + sh.getName() + "'!F" + last;
+}
+
+// Formulas are built with ',' separators. A Sheets set to a locale such as French reads script formulas with ';' and
+// shows #ERROR! otherwise: the first formula with a ',' written in a run is tried as is, and its result tells which
+// separator this Sheets wants. Our formulas hold no ',' or ';' inside strings or numbers.
+var SEMICOLON = null;
+function localized(cell, f) {
+  if (SEMICOLON === null && f.indexOf(',') >= 0) {
+    cell.setFormula(f);
+    SpreadsheetApp.flush();
+    SEMICOLON = /^#ERR/.test(String(cell.getValue()));
+  }
+  return SEMICOLON ? f.replace(/,/g, ';') : f;
+}
+function english(f) {
+  return String(f).replace(/;/g, ',');
 }
 
 // One account: report + credits − debits down to the row. Several: the same for the row's account only (L), from row 4
@@ -781,7 +797,7 @@ function layTable(ss, sh) {
   var grid = [['Compte'], ['Report'], ['Aujourd\'hui'], ['Fin de mois']];
   for (var k = 0; k < TABLE_WIDTH; k++) {
     var name = names[k] || '', L = letter(TABLE_COL + k), j = name ? oldNames.indexOf(name) : -1, report = '';
-    if (j === k && oldFormulas[j]) report = oldFormulas[j];
+    if (j === k && oldFormulas[j]) report = english(oldFormulas[j]);
     else if (j >= 0 && !oldFormulas[j] && typeof oldValues[j] === 'number') report = oldValues[j]; // not an error text
     else if (name) report = openingFormula(ss, prev, name, L);
     var sumIfs = function (c) { return 'SUMIFS($' + c + '$4:$' + c + ',$L$4:$L,' + L + '$1,$A$4:$A,"<>")'; };
@@ -791,10 +807,11 @@ function layTable(ss, sh) {
     grid[2].push(name ? '=' + L + '2+' + sumIfs('D') + '-' + sumIfs('E') : '');
     grid[3].push(name ? '=' + L + '2+' + sumIf('D') + '-' + sumIf('E') : '');
   }
-  // setValues would read the formulas with the spreadsheet's locale (';' in French): formulas go through setFormula.
   var isFormula = function (v) { return typeof v === 'string' && v.charAt(0) === '='; };
   sh.getRange(1, TABLE_COL - 1, 4, TABLE_WIDTH + 1).setValues(grid.map(function (row) { return row.map(function (v) { return isFormula(v) ? '' : v; }); }));
-  grid.forEach(function (row, i) { row.forEach(function (v, j) { if (isFormula(v)) sh.getRange(1 + i, TABLE_COL - 1 + j).setFormula(v); }); });
+  grid.forEach(function (row, i) {
+    row.forEach(function (v, j) { if (isFormula(v)) { var cell = sh.getRange(1 + i, TABLE_COL - 1 + j); cell.setFormula(localized(cell, v)); } });
+  });
 }
 function openingFormula(ss, prev, name, L) {
   if (!prev) return 0;

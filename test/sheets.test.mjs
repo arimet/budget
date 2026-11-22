@@ -449,14 +449,20 @@ function multiBook() {
 const at = (sh, r, c) => Math.round(sh.value(r, c) * 100) / 100;
 const snapshot = (sh) => JSON.stringify(sh.rows.map((row) => row.map((x) => [x.v instanceof Date ? +x.v : x.v, x.f])));
 {
-  // A balance table broken by a locale-read formula (#ERROR!) is repaired by converting again; a later month's report works.
-  const b = multiBook(), code = loadCode(b), nov = b.getSheetByName('Novembre 2026');
+  // A Sheets that reads formulas with ';' (French locale): balances and reports still compute, and a table broken by
+  // formulas written with ',' (#ERROR!) is repaired by converting again.
+  const b = multiBook(), nov = b.getSheetByName('Novembre 2026');
+  b.semicolons = true;
+  let code = loadCode(b);
   code.ensureMonth(b, '2026-12');
   code.convertToAccounts();
   const dec = b.getSheetByName('Décembre 2026');
   assert.equal(typeof dec.value(2, 15), 'number', 'December report computed');
-  [2, 3, 4].forEach((r) => [15, 16].forEach((c) => dec.getRange(r, c).setValue(dec.peek(r, c).f)));
+  assert.equal(at(nov, 5, 6), 909, 'balance column computed');
+  assert.equal(code.balanceOk(b, nov), true, 'a ;-formula counts as up to date');
+  [2, 3, 4].forEach((r) => [15, 16].forEach((c) => dec.getRange(r, c).setFormula(dec.peek(r, c).f.replace(/;/g, ','))));
   assert.equal(dec.value(2, 15), '#ERROR!');
+  code = loadCode(b);
   code.convertToAccounts();
   assert.equal(at(dec, 2, 15), at(nov, 4, 15), 'December starts where November ends');
   assert.equal(typeof dec.value(4, 16), 'number');
