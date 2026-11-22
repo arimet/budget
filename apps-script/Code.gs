@@ -791,7 +791,10 @@ function layTable(ss, sh) {
     grid[2].push(name ? '=' + L + '2+' + sumIfs('D') + '-' + sumIfs('E') : '');
     grid[3].push(name ? '=' + L + '2+' + sumIf('D') + '-' + sumIf('E') : '');
   }
-  sh.getRange(1, TABLE_COL - 1, 4, TABLE_WIDTH + 1).setValues(grid);
+  // setValues would read the formulas with the spreadsheet's locale (';' in French): formulas go through setFormula.
+  var isFormula = function (v) { return typeof v === 'string' && v.charAt(0) === '='; };
+  sh.getRange(1, TABLE_COL - 1, 4, TABLE_WIDTH + 1).setValues(grid.map(function (row) { return row.map(function (v) { return isFormula(v) ? '' : v; }); }));
+  grid.forEach(function (row, i) { row.forEach(function (v, j) { if (isFormula(v)) sh.getRange(1 + i, TABLE_COL - 1 + j).setFormula(v); }); });
 }
 function openingFormula(ss, prev, name, L) {
   if (!prev) return 0;

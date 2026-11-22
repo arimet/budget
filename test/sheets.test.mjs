@@ -449,6 +449,19 @@ function multiBook() {
 const at = (sh, r, c) => Math.round(sh.value(r, c) * 100) / 100;
 const snapshot = (sh) => JSON.stringify(sh.rows.map((row) => row.map((x) => [x.v instanceof Date ? +x.v : x.v, x.f])));
 {
+  // A balance table broken by a locale-read formula (#ERROR!) is repaired by converting again; a later month's report works.
+  const b = multiBook(), code = loadCode(b), nov = b.getSheetByName('Novembre 2026');
+  code.ensureMonth(b, '2026-12');
+  code.convertToAccounts();
+  const dec = b.getSheetByName('Décembre 2026');
+  assert.equal(typeof dec.value(2, 15), 'number', 'December report computed');
+  [2, 3, 4].forEach((r) => [15, 16].forEach((c) => dec.getRange(r, c).setValue(dec.peek(r, c).f)));
+  assert.equal(dec.value(2, 15), '#ERROR!');
+  code.convertToAccounts();
+  assert.equal(at(dec, 2, 15), at(nov, 4, 15), 'December starts where November ends');
+  assert.equal(typeof dec.value(4, 16), 'number');
+}
+{
   // convert writes per-account balances
   const b = multiBook(), code = loadCode(b), nov = b.getSheetByName('Novembre 2026'), oct = b.getSheetByName('Octobre 2026');
   const octBefore = snapshot(oct);
