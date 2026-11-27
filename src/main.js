@@ -86,10 +86,16 @@ function keep(t) {
 function post(body) {
   if (import.meta.env.MODE === 'mock') return import('./mock.js').then(function (m) { return m.mockCall(body); });
   // text/plain keeps it a "simple" request: Apps Script answers no CORS preflight.
+  var sent = Date.now();
   return fetch(API_URL, { method: 'POST', body: JSON.stringify(body) }).then(function (r) {
     if (!r.ok) throw new Error('Le serveur ne répond pas (' + r.status + ').');
     return r.json();
-  }, function () { var e = new Error('Pas de connexion. Réessaie dans un instant.'); e.offline = true; throw e; });
+  }, function () {
+    var e = new Error('Pas de connexion. Réessaie dans un instant.'); e.offline = true;
+    // iOS cuts the requests of an app sent to the background: no network problem to report, the Sheets is re-read on return.
+    e.cut = document.hidden || hiddenAt >= sent;
+    throw e;
+  });
 }
 function call(fn) {
   var args = [].slice.call(arguments, 1);
@@ -120,7 +126,8 @@ function send() {
     S.syncing = false; paintSync(); store(d);
   }, function (e) {
     fail(e);
-    if (!--waiting) load();
+    if (e.cut) S.loadedAt = 0; // the Sheets may have done it all the same: read it again once back
+    if (!--waiting) load(true);
   });
 }
 // Local copies of what the Sheets will do with a real line: take it out (returns where it was), put it back.
@@ -139,6 +146,29 @@ function localPut(spot) {
   if (at == null) { at = m.rows.findIndex(function (r) { return r.forecast; }); if (at < 0) at = m.rows.length; }
   m.rows.splice(at, 0, spot.row);
 }
+// A real line as the Sheets gives it back, from what the app sends.
+function realRow(id, e) {
+  return { id: id, row: 0, date: e.date, means: e.means || '', label: e.label || e.sub || e.cat, credit: e.amount < 0 ? -e.amount : 0, debit: e.amount > 0 ? e.amount : 0,
+    cat: e.cat, sub: e.sub, who: e.who, account: e.account || '', ref: e.ref || '', forecast: false, envelope: false };
+}
+// "C'est passé" on the screen: the forecast leaves, a real line takes the amount and date. Returns the new line's id, for the Sheets.
+function localPass(id, amount, date) {
+  var spot = localDrop(id), f = spot && spot.row, rowId = crypto.randomUUID().slice(0, 8);
+  if (f) localPut({ ym: date.slice(0, 7), row: realRow(rowId, { date: date, amount: f.credit > 0 ? -amount : amount, label: f.label, cat: f.cat, sub: f.sub,
+    who: f.who, account: f.account, means: f.means === 'CB' ? 'CB du ' + date.slice(8) + '/' + date.slice(5, 7) : f.means }) });
+  return rowId;
+}
+// The bank import on the screen before the Sheets has it; ids are given here so a line edited meanwhile is not doubled.
+function localImport(acts) {
+  acts.forEach(function (a) {
+    if (a.type === 'pass') { a.newId = localPass(a.id, a.amount, a.date); return; }
+    var e = a.expense, old = a.type === 'fix' ? localDrop(e.id) : null, ym = e.date.slice(0, 7);
+    if (!e.id) e.id = crypto.randomUUID().slice(0, 8);
+    var row = realRow(e.id, e);
+    if (old) { row.account = row.account || old.row.account; row.ref = row.ref || old.row.ref; }
+    localPut({ ym: ym, at: old && old.ym === ym ? old.at : null, row: row });
+  });
+}
 function paintSync() { var el = $('.sync'); if (el) el.hidden = !S.syncing; }
 function setData(d) {
   S.data = d;
@@ -148,7 +178,7 @@ function setData(d) {
 }
 // A button waiting on the Sheets: disabled, with a spinner in place of its label.
 function busy(b, on) { b.disabled = on; if (on) b.setAttribute('aria-busy', 'true'); else b.removeAttribute('aria-busy'); }
-function fail(e) { toast((e && e.message) || String(e), { error: true }); }
+function fail(e) { if (e && e.cut) return; toast((e && e.message) || String(e), { error: true }); }
 
 // ------------------------------------------------------------ Google sign-in gate
 function lock(message) {
@@ -195,8 +225,10 @@ function signIn(credential) {
 }
 
 // Coming back to the app re-reads the spreadsheet, so edits made by hand show up.
+var hiddenAt = 0;
 document.addEventListener('visibilitychange', function () {
-  if (document.visibilityState === 'visible' && S.data && Date.now() - S.loadedAt > 20000) load(true);
+  if (document.hidden) hiddenAt = Date.now();
+  else if (S.data && Date.now() - S.loadedAt > 20000) load(true);
 });
 window.addEventListener('online', function () { if (S.data) load(true); });
 
@@ -1254,10 +1286,11 @@ document.addEventListener('click', function (ev) {
       break;
     case 'import-yes':
       var acts = importActions();
-      if (!acts.length) { S.tab = S.back; render(); return; }
-      busy(t, true);
-      call('importBank', acts).then(function (d) { S.tab = S.back; store(d); toast(acts.length + ' ligne' + (acts.length > 1 ? 's' : '') + ' mise' + (acts.length > 1 ? 's' : '') + ' à jour'); })
-        .catch(function (e) { busy(t, false); fail(e); }); break;
+      S.tab = S.back;
+      if (acts.length) { localImport(acts); send('importBank', acts); }
+      render();
+      if (acts.length) toast(acts.length + ' ligne' + (acts.length > 1 ? 's' : '') + ' mise' + (acts.length > 1 ? 's' : '') + ' à jour');
+      break;
     case 'month-prev': case 'month-next':
       var step = S.tab === 'dash' ? { month: 1, quarter: 3, year: 12 }[S.dash.kind] : 1;
       S.ym = Calc.addMonths(S.ym, a === 'month-prev' ? -step : step); render(); break;
@@ -1291,9 +1324,8 @@ document.addEventListener('click', function (ev) {
     case 'passed-yes':
       var amount = dec($('#ps-amount').value), date = $('#ps-date').value;
       if (!isFinite(amount) || amount <= 0) { $('#ps-amount').closest('.unit').setAttribute('aria-invalid', 'true'); $('#ps-amount').focus(); return; }
-      busy(t, true);
-      call('markPassed', t.dataset.id, amount, date).then(function (d) { closeSheet(); setData(d); toast('Passé en opération'); })
-        .catch(function (e) { busy(t, false); fail(e); });
+      send('markPassed', t.dataset.id, amount, date, localPass(t.dataset.id, amount, date));
+      closeSheet(); render(); toast('Passé en opération');
       break;
   }
 });

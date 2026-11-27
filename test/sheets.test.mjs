@@ -377,6 +377,21 @@ const env = (b, name, key) => loadCode(b).readMonth(b.getSheetByName(name)).rows
   assert.equal(m.rows.find((r) => r.label === 'Virement de CPAM').means, '', 'a transfer keeps an empty CB / Chèque cell');
   assert.deepEqual(realLabels(b, 'Novembre 2026'), ['Remboursement mutuelle', 'Papa Fries', 'Virement de CPAM', 'Auchan', 'Prélèvement de DGFIP']);
 }
+{
+  // The app shows an import at once with ids of its own: the Sheets keeps them, so a line edited before the import ends is not doubled.
+  const b = book(), code = loadCode(b), nov = b.getSheetByName('Novembre 2026');
+  const tax = code.readMonth(nov).rows.find((r) => r.label === 'Prélèvement de DGFIP');
+  const data = code.importBank([
+    { type: 'pass', id: tax.id, amount: 349, date: '2026-11-06', newId: 'app-pass' },
+    { type: 'add', expense: { id: 'app-add', date: '2026-11-03', amount: 10.7, cat: 'Alimentation', sub: 'Restaurants', label: 'Papa Fries', who: ['Foyer'], means: '' } },
+  ]);
+  const m = data.months.find((x) => x.ym === '2026-11');
+  assert.equal(m.rows.find((r) => r.label === 'Prélèvement de DGFIP').id, 'app-pass');
+  assert.equal(m.rows.find((r) => r.label === 'Papa Fries').id, 'app-add');
+  const other = code.readMonth(nov).rows.find((r) => r.forecast && !r.envelope);
+  code.markPassed(other.id, 5, '2026-11-07', 'app-mark');
+  assert.equal(code.readMonth(nov).rows.find((r) => r.label === other.label && !r.forecast).id, 'app-mark');
+}
 
 // ---------------------------------------------------------------- access: Google sign-in, for the people the Sheets is shared with
 {

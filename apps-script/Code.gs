@@ -599,16 +599,17 @@ function readTrash(ss, tz) {
 }
 
 // A forecast (bold) line has gone through: it becomes a real operation with the actual amount and date.
-function markPassed(id, amount, date) {
+function markPassed(id, amount, date, rowId) {
   withLock(function () {
     var ss = SpreadsheetApp.getActive();
-    passForecast(ss, id, amount, date);
+    passForecast(ss, id, amount, date, undefined, rowId);
     refreshEnvelopes(ss);
   });
   return getData();
 }
 
-function passForecast(ss, id, amount, date, ref) {
+// rowId: the id the app already shows the new line under (it writes before the Sheets answers).
+function passForecast(ss, id, amount, date, ref, rowId) {
   amount = Number(amount);
   if (!isFinite(amount) || amount <= 0) throw new Error('Montant invalide.');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Date invalide.');
@@ -624,7 +625,7 @@ function passForecast(ss, id, amount, date, ref) {
   values[COL.cat] = old[COL.cat - 1];
   values[COL.sub] = old[COL.sub - 1];
   values[COL.who] = old[COL.who - 1];
-  values[COL.id] = newId();
+  values[COL.id] = rowId ? str(rowId) : newId();
   if (ref) values[COL.ref] = str(ref);
   var sh = ensureMonth(ss, date.slice(0, 7));
   if (!sh) throw new Error('Pas d\'onglet « ' + tabName(date.slice(0, 7)) + ' » dans le Sheets pour cette date.');
@@ -640,9 +641,9 @@ function importBank(actions) {
   withLock(function () {
     var ss = SpreadsheetApp.getActive();
     actions.forEach(function (a) {
-      if (a.type === 'pass') passForecast(ss, a.id, a.amount, a.date, a.ref);
-      // 'fix': a line already in the Sheets takes the bank's amount and date (it keeps its id).
-      else if (a.type === 'add' || a.type === 'fix') writeExpense(ss, { id: a.type === 'fix' ? a.expense.id : null, date: a.expense.date, amount: a.expense.amount, cat: a.expense.cat, sub: a.expense.sub,
+      if (a.type === 'pass') passForecast(ss, a.id, a.amount, a.date, a.ref, a.newId);
+      // 'fix': a line already in the Sheets takes the bank's amount and date (it keeps its id); 'add' keeps the id the app gave it.
+      else if (a.type === 'add' || a.type === 'fix') writeExpense(ss, { id: a.expense.id || null, date: a.expense.date, amount: a.expense.amount, cat: a.expense.cat, sub: a.expense.sub,
         label: a.expense.label, who: a.expense.who, means: a.expense.means, account: a.expense.account, ref: a.expense.ref });
     });
     refreshEnvelopes(ss);
