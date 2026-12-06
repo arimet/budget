@@ -755,7 +755,9 @@ function bankHtml() {
   }).join('');
   var other = '<button type="button" class="btn importbtn" data-action="bank-connect">' + icon('plus') + 'Connecter une banque</button>';
   if (b.until > now) return renew + '<button type="button" class="btn importbtn" data-action="bank-fetch">' + icon('download') +
-    'Récupérer depuis la banque</button><p class="hint">Accès jusqu\'au ' + shortDate(b.until.slice(0, 10)).replace(/\.$/, '') +
+    'Récupérer depuis la banque</button><p class="hint">' + (b.sessions || []).filter(function (s) { return s.until > now; }).map(function (s) {
+      return esc(s.label) + ' jusqu\'au ' + shortDate(s.until.slice(0, 10)).replace(/\.$/, '');
+    }).join(' · ') +
     (b.calls ? ' · ' + b.calls + ' consultation' + (b.calls > 1 ? 's' : '') + ' depuis l\'appli ces dernières 24 h (la banque en accepte environ 4)' : '') + '.</p>' + other;
   return renew + (renew ? '' : other);
 }
