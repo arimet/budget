@@ -10,7 +10,7 @@ var TOKEN_KEY = 'budget-token', OLD_PW_KEY = 'budget-pw', CACHE_KEY = 'budget-ca
 // OAuth client of the app (Google Cloud console); the same value is in apps-script/Code.gs.
 var GOOGLE_CLIENT_ID = '756842922233-g99d6lg8buft7dbrfupom5ct0o1rjkrf.apps.googleusercontent.com';
 
-var S = { token: '', data: null, tab: 'month', back: 'month', ym: null, edit: null, form: null, open: {}, undo: null, loadedAt: 0,
+var S = { token: '', data: null, tab: 'month', back: 'month', ym: null, edit: null, form: null, open: {}, undo: null, loadedAt: 0, acct: '',
   dash: { kind: 'month', anchor: null, person: '', cat: '', evo: 'cat' } };
 var view = document.getElementById('view');
 var eur = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' });
@@ -522,18 +522,28 @@ function noTab() {
     : '<p class="empty">Pas d\'onglet « ' + esc(monthName(S.ym)) + ' » dans le Sheets.</p>';
 }
 
+// The household account the month is narrowed to ('' = all of them), as a names list for Calc.
+function onlyAcct() { return Calc.household(S.data).length > 1 && Calc.household(S.data).indexOf(S.acct) >= 0 ? [S.acct] : undefined; }
+function acctPicker(only) {
+  var names = Calc.household(S.data);
+  return names.length < 2 ? '' : '<div class="seg wide acctpick">' + [''].concat(names).map(function (n) {
+    return '<button type="button" data-action="acct-filter" data-name="' + esc(n) + '" aria-pressed="' + ((only ? only[0] : '') === n) + '">' + esc(n || 'Tous') + '</button>';
+  }).join('') + '</div>';
+}
+
 function viewMonth() {
-  var m = Calc.month(S.data, S.ym), past = S.ym < today().slice(0, 7);
+  var only = onlyAcct(), m = Calc.month(S.data, S.ym, only), past = S.ym < today().slice(0, 7);
   var out = topbar('Mois');
   if (!m) return out + noTab();
+  out += acctPicker(only);
   var incomeToCome = m.endOfMonth - m.endWithoutIncome;
   out += '<div class="tiles">' +
     tile(past ? 'Solde en fin de mois' : 'Solde aujourd\'hui', past ? m.endOfMonth : m.balanceToday, 'report : ' + money0(m.opening), true) +
     (past ? '' : tile('Fin de mois prévue', m.endOfMonth, 'après tout ce qui est à venir')) +
     (past || !incomeToCome ? '' : tile('Sans les salaires', m.endWithoutIncome, 'si les ' + money0(incomeToCome) + ' à recevoir n\'arrivaient pas')) +
-    tile('Dépensé', m.spent, '') + '</div>' + (multi() ? accountsHtml(m, past) : '');
+    tile('Dépensé', m.spent, '') + '</div>' + (multi() && !only ? accountsHtml(m, past) : '');
 
-  var curve = Calc.balanceCurve(S.data, S.ym, today());
+  var curve = Calc.balanceCurve(S.data, S.ym, today(), only);
   out += acc('curve', 'Évolution du solde', curve.projection.length ? 'fin prévue ' + money0(curve.end) : 'fin ' + money0(curve.end), balanceChart(curve));
 
   if (m.forecasts.length || !past) {
@@ -544,7 +554,7 @@ function viewMonth() {
       (past ? '' : '<button type="button" class="btn importbtn" data-action="add-fc">' + icon('plus') + 'Prévoir une opération</button>'));
   }
   var plan = Calc.plan(S.data, S.ym);
-  if (m.envelopes.length) {
+  if (m.envelopes.length && !only) {
     var left = m.envelopes.reduce(function (s, r) { return s + r.debit; }, 0);
     out += acc('left', 'Reste à dépenser', money0(left) + ' sur les budgets', '<ul class="bars">' + m.envelopes.map(function (r) {
       var b = plan.budgeted.filter(function (x) { return 'env:' + x.cat + '|' + x.sub === r.id; })[0] || { actual: 0, budget: r.debit, items: [] };
@@ -552,7 +562,7 @@ function viewMonth() {
         { right: 'reste ' + money0(r.debit), below: money0(b.actual) + ' dépensés sur un budget de ' + money0(b.budget) }, lines(b.items), b.actual > b.budget);
     }).join('') + '</ul>');
   }
-  out += acc('plan', 'Prévu / réel', money0(plan.actualTotal) + ' dépensés · ' + money0(plan.budgetTotal) + ' de budgets', planBody(plan));
+  if (!only) out += acc('plan', 'Prévu / réel', money0(plan.actualTotal) + ' dépensés · ' + money0(plan.budgetTotal) + ' de budgets', planBody(plan));
 
   var days = {};
   m.expenses.forEach(function (e) { (days[e.date] = days[e.date] || []).push(e); });
@@ -1227,9 +1237,10 @@ document.addEventListener('click', function (ev) {
       paintAccount(); break;
     case 'pocket': S.pocket = t.dataset.name; S.tab = 'pocket'; render(); window.scrollTo(0, 0); break;
     case 'pocket-close': S.tab = 'month'; render(); break;
+    case 'acct-filter': S.acct = t.dataset.name; render(); break;
     case 'add-fc':
       S.back = S.tab; S.edit = null; S.tab = 'add';
-      S.form = Object.assign(newForm(), { forecast: true, ym: S.ym });
+      S.form = Object.assign(newForm(), { forecast: true, ym: S.ym }, onlyAcct() ? { account: S.acct } : {});
       render(); window.scrollTo(0, 0); break;
     case 'edit-fc':
       var r = Calc.month(S.data, S.ym, allAccounts()).forecasts.filter(function (x) { return x.id === t.dataset.id; })[0];

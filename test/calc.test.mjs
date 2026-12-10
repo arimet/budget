@@ -193,6 +193,10 @@ assert.equal(Calc.catSlots(data)['Logement'], 0);
     { name: 'Joint', type: 'Foyer', opening: 300, balanceToday: 370, endOfMonth: 370 },
     { name: 'Own A', type: 'Perso', opening: 0, balanceToday: 110, endOfMonth: 110 }]);
   assert.equal(Calc.month(acc, '2027-02', ['Own A']).balanceToday, 110);
+  // one account's curve: its own opening and lines only
+  const jc = Calc.balanceCurve(acc, '2027-02', '2027-03-01', ['Joint']);
+  assert.equal(jc.points[0].v, 300);
+  assert.equal(jc.end, 370);
   // pocket money page: received 200, back to joint 50 → 150; spent 40 → left 110
   assert.deepEqual(plain(Calc.pocket(acc, '2027-02', 'Own A')),
     { received: 150, spent: 40, byCat: [{ key: 'Alimentation', amount: 40 }], left: 110, balanceToday: 110 });

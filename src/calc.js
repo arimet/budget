@@ -103,12 +103,12 @@ export var Calc = (function () {
 
   // Balance day by day: the running balance of real lines up to today (all of a past month), then for the current
   // month a straight line to the expected end of month (forecasts have no day, so no finer projection).
-  function balanceCurve(data, ym, today) {
-    var m = month(data, ym);
+  function balanceCurve(data, ym, today, names) {
+    var m = month(data, ym, names);
     if (!m) return null;
     var dim = daysIn(ym), cur = today.slice(0, 7), last = ym < cur ? dim : ym > cur ? 1 : +today.slice(8, 10);
     var byDay = {};
-    scoped(data, tab(data, ym)).rows.forEach(function (r) {
+    scoped(data, tab(data, ym), names).rows.forEach(function (r) {
       if (r.forecast) return;
       var d = r.date ? +r.date.slice(8, 10) : 1;
       byDay[d] = (byDay[d] || 0) + r.credit - r.debit;
